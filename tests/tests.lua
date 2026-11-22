@@ -478,6 +478,18 @@ do
     end
     check(walk(items.readalong.sub_item_table_func()) > 20, "main: menu tree builds")
 
+    -- The entry goes first in the reader menu's first tab, once.
+    local order = { navi = { "table_of_contents", "bookmarks" }, tools = { "calibre" } }
+    package.loaded["ui/elements/reader_menu_order"] = order
+    plugin:addToMainMenu({})
+    plugin:addToMainMenu({})
+    eq(order.navi[1], "readalong", "main: menu entry first in the first tab")
+    eq(order.navi[2], "----------------------------", "main: separator after the entry")
+    eq(order.navi[3], "table_of_contents", "main: existing entries keep their order")
+    eq(#order.navi, 4, "main: entry inserted only once")
+    eq(items.readalong.sorting_hint, "navi", "main: falls back to the first tab")
+    package.loaded["ui/elements/reader_menu_order"] = nil
+
     -- Auto brief after a long break.
     plugin:onSuspend()
     eq(Store.getBook("smokebook").last_pos, 2.25, "main: progress saved on suspend")

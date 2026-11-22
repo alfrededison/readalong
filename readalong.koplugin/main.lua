@@ -919,10 +919,26 @@ function ReadAlong:buildMenu()
     }
 end
 
+--[[ KOReader lays out the reader menu from an order table and appends
+entries it does not name to the end of their tab. Naming ours first in the
+first tab ("navi": table of contents, bookmarks…) puts it one tap away. If the
+user has their own reader_menu_order.lua for that tab, theirs wins and the
+sorting_hint below still lands the entry in the same tab. ]]
+local function placeMenuFirst()
+    local ok, order = pcall(require, "ui/elements/reader_menu_order")
+    if not ok or type(order) ~= "table" or type(order.navi) ~= "table" then return end
+    for _, id in ipairs(order.navi) do
+        if id == "readalong" then return end
+    end
+    table.insert(order.navi, 1, "readalong")
+    table.insert(order.navi, 2, "----------------------------")
+end
+
 function ReadAlong:addToMainMenu(menu_items)
+    placeMenuFirst()
     menu_items.readalong = {
         text = _("Đọc cùng AI"),
-        sorting_hint = "tools",
+        sorting_hint = "navi",
         sub_item_table_func = function() return self:buildMenu() end,
     }
 end
