@@ -1,0 +1,108 @@
+<!doctype html>
+<html
+  lang="vi"
+  data-composition-variables='[
+    {"id":"ground","type":"color","label":"Nền (e-ink)","default":"#E9E9E5"},
+    {"id":"ink","type":"color","label":"Mực","default":"#0B0B0B"},
+    {"id":"accent","type":"color","label":"Màu nhấn","default":"#FFB000"},
+    {"id":"quiet","type":"color","label":"Chữ phụ","default":"#5F5F5B"},
+    {"id":"bezel","type":"color","label":"Viền máy","default":"#1C1C1C"}
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+      :root {
+        --ground: #e9e9e5;
+        --ink: #0b0b0b;
+        --accent: #ffb000;
+        --quiet: #5f5f5b;
+        --bezel: #1c1c1c;
+      }
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+        background: var(--ground);
+        font-family: "Noto Sans", sans-serif;
+      }
+      #root {
+        position: relative;
+        width: 1920px;
+        height: 1080px;
+        overflow: hidden;
+      }
+      #ground {
+        position: absolute;
+        inset: 0;
+        background: var(--ground);
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="58.9" data-width="1920" data-height="1080">
+      <div id="ground"></div>
+      <div id="s1-forget" data-composition-id="s1-forget" data-composition-src="compositions/s1-forget.html"
+           data-start="0" data-duration="6" data-track-index="1" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s2-skim" data-composition-id="s2-skim" data-composition-src="compositions/s2-skim.html"
+           data-start="6" data-duration="8.1" data-track-index="2" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s3-reveal" data-composition-id="s3-reveal" data-composition-src="compositions/s3-reveal.html"
+           data-start="14.1" data-duration="6.9" data-track-index="3" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s4a-recall" data-composition-id="s4a-recall" data-composition-src="compositions/s4a-recall.html"
+           data-start="21" data-duration="9" data-track-index="4" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s4b-ahead" data-composition-id="s4b-ahead" data-composition-src="compositions/s4b-ahead.html"
+           data-start="30" data-duration="8.6" data-track-index="5" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s4c-push" data-composition-id="s4c-push" data-composition-src="compositions/s4c-push.html"
+           data-start="38.6" data-duration="6" data-track-index="6" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s5-claim" data-composition-id="s5-claim" data-composition-src="compositions/s5-claim.html"
+           data-start="44.6" data-duration="5.1" data-track-index="7" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s6-soon" data-composition-id="s6-soon" data-composition-src="compositions/s6-soon.html"
+           data-start="49.7" data-duration="4.2" data-track-index="8" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <div id="s7-end" data-composition-id="s7-end" data-composition-src="compositions/s7-end.html"
+           data-start="53.9" data-duration="5" data-track-index="9" data-track-kind="graphics"
+           data-width="1920" data-height="1080"></div>
+      <audio id="bgm" class="clip" data-start="0" data-duration="58.9" data-track-index="20" data-volume="0.16"
+             data-fade-in="0.3" data-fade-out="2.2" src="assets/audio/bgm.mp3"></audio>
+      <audio id="vo-s1-forget" class="clip" data-start="0.3" data-duration="5.2" data-track-index="23" data-volume="0.8" src="assets/voice/s1-forget.wav"></audio>
+      <audio id="vo-s2-skim" class="clip" data-start="6.3" data-duration="7.32" data-track-index="23" data-volume="0.8" src="assets/voice/s2-skim.wav"></audio>
+      <audio id="vo-s3-reveal" class="clip" data-start="14.4" data-duration="4.92" data-track-index="23" data-volume="0.8" src="assets/voice/s3-reveal.wav"></audio>
+      <audio id="vo-s4a-recall" class="clip" data-start="21.3" data-duration="6.24" data-track-index="23" data-volume="0.8" src="assets/voice/s4a-recall.wav"></audio>
+      <audio id="vo-s4b-ahead" class="clip" data-start="30.3" data-duration="6.76" data-track-index="23" data-volume="0.8" src="assets/voice/s4b-ahead.wav"></audio>
+      <audio id="vo-s4c-push" class="clip" data-start="38.9" data-duration="5.24" data-track-index="23" data-volume="0.8" src="assets/voice/s4c-push.wav"></audio>
+      <audio id="vo-s5-claim" class="clip" data-start="44.9" data-duration="4.32" data-track-index="23" data-volume="0.8" src="assets/voice/s5-claim.wav"></audio>
+      <audio id="vo-s6-soon" class="clip" data-start="50" data-duration="3.44" data-track-index="23" data-volume="0.8" src="assets/voice/s6-soon.wav"></audio>
+      <audio id="vo-s7-end" class="clip" data-start="54.2" data-duration="3.44" data-track-index="23" data-volume="0.8" src="assets/voice/s7-end.wav"></audio>
+      <audio id="sfx-whip-out" class="clip" data-start="5.71" data-duration="1.28" data-track-index="21" data-volume="0.24" src="assets/audio/whoosh-a.mp3"></audio>
+      <audio id="sfx-toast-ahead" class="clip" data-start="31.99" data-duration="1.3" data-track-index="22" data-volume="0.36" src="assets/audio/pop.mp3"></audio>
+      <audio id="sfx-toast-real" class="clip" data-start="39.49" data-duration="1.3" data-track-index="22" data-volume="0.36" src="assets/audio/pop.mp3"></audio>
+      <audio id="sfx-device-out" class="clip" data-start="44.07" data-duration="1.4" data-track-index="21" data-volume="0.24" src="assets/audio/whoosh-b.mp3"></audio>
+    </div>
+    <script>
+      window.__timelines = window.__timelines || {};
+      window.__timelines["main"] = gsap.timeline({ paused: true });
+    </script>
+  </body>
+</html>

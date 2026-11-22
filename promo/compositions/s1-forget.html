@@ -1,0 +1,72 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+    #root { position: absolute; inset: 0; font-family: "Noto Sans", sans-serif; color: var(--ink, #0b0b0b); }
+    .layer { position: absolute; inset: 0; }
+    .hero { position: absolute; left: 130px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.14; white-space: nowrap; }
+    .quiet { position: absolute; left: 134px; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--quiet, #5f5f5b); white-space: nowrap; }
+    .flash { position: absolute; inset: 0; background: #0b0b0b; opacity: 0; }
+    .dev { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    .scr { position: absolute; left: 26px; top: 26px; width: 880px; height: 1248px; background: #f7f7f5; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 880px; height: 1189px; }
+    .ptr { position: absolute; left: 130px; width: 776px; height: 52px; display: flex; align-items: center; justify-content: flex-end; }
+    .ptr-label { font-weight: 600; font-size: 36px; white-space: nowrap; margin-right: 18px; }
+    .ptr-line { width: 150px; height: 4px; background: var(--ink, #0b0b0b); transform-origin: 0 50%; }
+    .ptr-dot { width: 16px; height: 16px; background: var(--ink, #0b0b0b); }
+
+    .s1-big { font-size: 132px; }
+    #s1-l1 { top: 300px; }
+    #s1-l2 { top: 452px; }
+    #s1-word { position: relative; display: inline-block; }
+    #s1-under { position: absolute; left: 0; right: 0; bottom: -6px; height: 16px; background: var(--accent, #ffb000); transform-origin: 0 50%; }
+    #s1-quiet { top: 690px; }
+    #s1-device { position: absolute; left: 1090px; top: 54px; width: 712px; height: 972px; background: var(--bezel, #1c1c1c); border-radius: 30px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    #s1-screen { position: absolute; left: 26px; top: 26px; width: 660px; height: 892px; background: #f7f7f5; overflow: hidden; }
+    #s1-page { position: absolute; left: 0; top: 0; width: 660px; height: 892px; object-fit: cover; object-position: top; }
+  </style>
+  <div id="root" data-composition-id="s1-forget" data-width="1920" data-height="1080">
+
+    <div id="s1-stage" class="layer">
+      <div id="s1-device" class="clip" data-start="0" data-duration="6" data-track-index="1">
+        <div id="s1-screen"><img id="s1-page" src="assets/img/screen-page60.png" alt="" /></div>
+      </div>
+      <div id="s1-t1" class="clip" data-start="0" data-duration="6" data-track-index="2">
+        <div id="s1-l1" class="hero s1-big">Đọc một đoạn</div>
+      </div>
+      <div id="s1-t2" class="clip" data-start="4.54" data-duration="1.46" data-track-index="3">
+        <div id="s1-l2" class="hero s1-big">là <span id="s1-word">quên.<i id="s1-under"></i></span></div>
+      </div>
+      <div id="s1-t3" class="clip" data-start="2.99" data-duration="3.01" data-track-index="4">
+        <div id="s1-quiet" class="quiet">Mở lại, chẳng nhớ đọc tới đâu</div>
+      </div>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // E-ink motion: things refresh in steps and never slide.
+      const inkIn = (sel, t, d = 0.2) => tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "steps(3)" }, t);
+      const inkOut = (sel, t, d = 0.12) => tl.fromTo(sel, { opacity: 1 }, { opacity: 0, duration: d, ease: "steps(2)", immediateRender: false }, t);
+      // Full refresh of an e-ink surface: black for two frames, white for one, then the new content.
+      const refresh = (sel, t) => {
+        tl.set(sel, { opacity: 1, backgroundColor: "#0b0b0b" }, t);
+        tl.set(sel, { backgroundColor: "#f7f7f5" }, t + 0.067);
+        tl.set(sel, { opacity: 0 }, t + 0.1);
+      };
+
+      inkIn("#s1-l2", 4.54);
+      tl.fromTo("#s1-under", { scaleX: 0 }, { scaleX: 1, duration: 0.3, ease: "expo.out" }, 4.89);
+      // The page leaves memory the way e-ink ghosts: in steps.
+      tl.fromTo("#s1-page", { opacity: 1 }, { opacity: 0.07, duration: 1.8, ease: "steps(5)" }, 2.44);
+      inkIn("#s1-quiet", 2.99);
+      // Out: whip left into the streak of pages.
+      tl.fromTo("#s1-stage", { x: 0, filter: "blur(0px)" }, { x: -2100, filter: "blur(18px)", duration: 0.36, ease: "power3.in", immediateRender: false }, 5.64);
+      window.__timelines["s1-forget"] = tl;
+    })();
+  </script>
+</template>

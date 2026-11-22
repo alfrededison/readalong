@@ -1,0 +1,11 @@
+{
+ "s1-forget": "Bạn có bao giờ đọc được vài chương, bận mấy hôm, rồi mở lại thì quên gần hết?",
+ "s2-skim": "Nhờ công cụ tóm tắt đọc thay thì nhanh thật, nhưng cả cuốn sách hai trăm sáu mươi chín trang, đọng lại chỉ vài dòng.",
+ "s3-reveal": "Vậy thì gộp cả hai lại: bạn vẫn tự đọc, và có một AI đọc cùng.",
+ "s4a-recall": "Mở lại cuốn sách đang đọc dở, AI tóm tắt các chương trước, nhắc lại phần bạn vừa đọc, và những điều cần nhớ.",
+ "s4b-ahead": "Gặp chỗ tác giả hẹn chương sau mới nói? Nếu bạn cho phép, AI giải thích ngay tại chỗ, khỏi phải lật tìm.",
+ "s4c-push": "Bạn không cần hỏi gì cả. Đọc tới đúng trang, kiến thức tự tìm đến bạn.",
+ "s5-claim": "Nhờ vậy bạn nhớ lâu hơn, đọc nhanh hơn, mà không bỏ sót điều gì.",
+ "s6-soon": "Sắp tới còn có ghi chú, và bản đọc trên web.",
+ "s7-end": "Đọc cùng AI. Bạn vẫn đọc, AI hỗ trợ."
+}

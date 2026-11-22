@@ -1,0 +1,20 @@
+# API keys for narration (Gemini) and anything else local
+.env
+.env.*
+
+# HyperFrames working files: check reports, snapshots, preview state, media cache
+.hyperframes/
+.media/
+.thumbnails/
+.transcode-cache/
+
+# Derived by the audio engine; the narration script is audio_request.json and assets/voice/
+audio_meta*.json
+
+# Rendered videos
+renders/
+/*.mp4
+/*.mov
+
+node_modules/
+.DS_Store

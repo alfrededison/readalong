@@ -1,0 +1,49 @@
+{
+ "provider": "gemini",
+ "tts_model": "gemini-3.8-flash-tts",
+ "voice": "Laomedeia",
+ "lang": "vi",
+ "style": "Natural Vietnamese, northern accent. Cheerful and bright, but knowledgeable: a book-loving friend explaining something she finds clever. Clear, moderate pace, a small smile in the voice. Pronounce 'AI' as the English letters A-I.",
+ "lines": [
+  {
+   "id": "s1-forget",
+   "text": "Bạn có bao giờ đọc được vài chương, bận mấy hôm, rồi mở lại thì quên gần hết?",
+   "tts_model_note": "made with gemini-3.8-flash-lite-tts (daily quota of the main model was used up)"
+  },
+  {
+   "id": "s2-skim",
+   "text": "Nhờ công cụ tóm tắt đọc thay thì nhanh thật, nhưng cả cuốn sách hai trăm sáu mươi chín trang, đọng lại chỉ vài dòng."
+  },
+  {
+   "id": "s3-reveal",
+   "text": "Vậy thì gộp cả hai lại: bạn vẫn tự đọc, và có một AI đọc cùng."
+  },
+  {
+   "id": "s4a-recall",
+   "text": "Mở lại cuốn sách đang đọc dở, AI tóm tắt các chương trước, nhắc lại phần bạn vừa đọc, và những điều cần nhớ."
+  },
+  {
+   "id": "s4b-ahead",
+   "text": "Gặp chỗ tác giả hẹn chương sau mới nói? Nếu bạn cho phép, AI giải thích ngay tại chỗ, khỏi phải lật tìm."
+  },
+  {
+   "id": "s4c-push",
+   "text": "Bạn không cần hỏi gì cả. Đọc tới đúng trang, kiến thức tự tìm đến bạn."
+  },
+  {
+   "id": "s5-claim",
+   "text": "Nhờ vậy bạn nhớ lâu hơn, đọc nhanh hơn, mà không bỏ sót điều gì."
+  },
+  {
+   "id": "s6-soon",
+   "text": "Sắp tới còn có ghi chú, và bản đọc trên web."
+  },
+  {
+   "id": "s7-end",
+   "text": "Đọc cùng AI. Bạn vẫn đọc, AI hỗ trợ."
+  }
+ ],
+ "bgm": {
+  "mode": "none"
+ }
+}

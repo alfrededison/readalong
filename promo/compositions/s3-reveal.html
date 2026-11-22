@@ -1,0 +1,78 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+    #root { position: absolute; inset: 0; font-family: "Noto Sans", sans-serif; color: var(--ink, #0b0b0b); }
+    .layer { position: absolute; inset: 0; }
+    .hero { position: absolute; left: 130px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.14; white-space: nowrap; }
+    .quiet { position: absolute; left: 134px; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--quiet, #5f5f5b); white-space: nowrap; }
+    .flash { position: absolute; inset: 0; background: #0b0b0b; opacity: 0; }
+    .dev { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    .scr { position: absolute; left: 26px; top: 26px; width: 880px; height: 1248px; background: #f7f7f5; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 880px; height: 1189px; }
+    .ptr { position: absolute; left: 130px; width: 776px; height: 52px; display: flex; align-items: center; justify-content: flex-end; }
+    .ptr-label { font-weight: 600; font-size: 36px; white-space: nowrap; margin-right: 18px; }
+    .ptr-line { width: 150px; height: 4px; background: var(--ink, #0b0b0b); transform-origin: 0 50%; }
+    .ptr-dot { width: 16px; height: 16px; background: var(--ink, #0b0b0b); }
+
+    #s3-white { position: absolute; inset: 0; background: #f7f7f5; }
+    #s3-pre { top: 262px; font-size: 48px; }
+    #s3-halves { top: 336px; font-size: 152px; }
+    #s3-a1, #s3-a2 { display: inline-block; opacity: 0; }
+    #s3-name { top: 336px; font-size: 152px; }
+    .s3-ch { display: inline-block; opacity: 0; }
+    #s3-device { position: absolute; left: 1150px; top: 54px; width: 712px; height: 972px; background: var(--bezel, #1c1c1c); border-radius: 30px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    #s3-screen { position: absolute; left: 26px; top: 26px; width: 660px; height: 892px; background: #f7f7f5; overflow: hidden; }
+    #s3-menu { position: absolute; left: 0; top: 0; width: 660px; height: 892px; object-fit: cover; object-position: top; }
+    #s3-flood { position: absolute; left: 1150px; top: 54px; width: 712px; height: 972px; background: var(--bezel, #1c1c1c); border-radius: 30px; opacity: 0; }
+  </style>
+  <div id="root" data-composition-id="s3-reveal" data-width="1920" data-height="1080">
+
+    <div id="s3-stage" class="layer">
+      <div id="s3-device" class="clip" data-start="0" data-duration="6.9" data-track-index="1">
+        <div id="s3-screen"><img id="s3-menu" src="assets/img/screen-menu.png" alt="" /><div id="s3-sflash" class="flash"></div></div>
+      </div>
+      <div id="s3-t1" class="clip" data-start="0.1" data-duration="6.8" data-track-index="2">
+        <div id="s3-pre" class="quiet">Kết hợp cả hai</div>
+      </div>
+      <div id="s3-t2" class="clip" data-start="2.89" data-duration="1.95" data-track-index="3">
+        <div id="s3-halves" class="hero"><span id="s3-a1">Tự đọc</span><span id="s3-a2">&nbsp;+ AI</span></div>
+      </div>
+      <div id="s3-t3" class="clip" data-start="4.84" data-duration="2.06" data-track-index="4">
+        <div id="s3-name" class="hero"><span class="s3-ch">Đ</span><span class="s3-ch">ọ</span><span class="s3-ch">c</span><span class="s3-ch">&nbsp;</span><span class="s3-ch">c</span><span class="s3-ch">ù</span><span class="s3-ch">n</span><span class="s3-ch">g</span><span class="s3-ch">&nbsp;</span><span class="s3-ch">A</span><span class="s3-ch">I</span></div>
+      </div>
+    </div>
+    <div id="s3-flood" data-layout-allow-overflow data-layout-ignore></div>
+    <div id="s3-white" data-layout-ignore></div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // E-ink motion: things refresh in steps and never slide.
+      const inkIn = (sel, t, d = 0.2) => tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "steps(3)" }, t);
+      const inkOut = (sel, t, d = 0.12) => tl.fromTo(sel, { opacity: 1 }, { opacity: 0, duration: d, ease: "steps(2)", immediateRender: false }, t);
+      // Full refresh of an e-ink surface: black for two frames, white for one, then the new content.
+      const refresh = (sel, t) => {
+        tl.set(sel, { opacity: 1, backgroundColor: "#0b0b0b" }, t);
+        tl.set(sel, { backgroundColor: "#f7f7f5" }, t + 0.067);
+        tl.set(sel, { opacity: 0 }, t + 0.1);
+      };
+
+      tl.set("#s3-white", { opacity: 0 }, 0.07);
+      inkIn("#s3-pre", 0.12);
+      refresh("#s3-sflash", 0.6);
+      tl.fromTo("#s3-menu", { opacity: 0 }, { opacity: 1, duration: 0.01 }, 0.65);
+      inkIn("#s3-a1", 2.89);
+      inkIn("#s3-a2", 3.4);
+      tl.fromTo(".s3-ch", { opacity: 0 }, { opacity: 1, duration: 0.14, ease: "steps(2)", stagger: 0.05 }, 4.84);
+      // Out: the device's dark body floods the frame; the next scene opens out of it.
+      tl.set("#s3-flood", { opacity: 1 }, 6.46);
+      tl.fromTo("#s3-flood", { scale: 1 }, { scale: 4.4, duration: 0.42, ease: "power3.in", immediateRender: false }, 6.46);
+      window.__timelines["s3-reveal"] = tl;
+    })();
+  </script>
+</template>

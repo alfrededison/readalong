@@ -1,0 +1,95 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+    #root { position: absolute; inset: 0; font-family: "Noto Sans", sans-serif; color: var(--ink, #0b0b0b); }
+    .layer { position: absolute; inset: 0; }
+    .hero { position: absolute; left: 130px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.14; white-space: nowrap; }
+    .quiet { position: absolute; left: 134px; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--quiet, #5f5f5b); white-space: nowrap; }
+    .flash { position: absolute; inset: 0; background: #0b0b0b; opacity: 0; }
+    .dev { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    .scr { position: absolute; left: 26px; top: 26px; width: 880px; height: 1248px; background: #f7f7f5; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 880px; height: 1189px; }
+    .ptr { position: absolute; left: 130px; width: 776px; height: 52px; display: flex; align-items: center; justify-content: flex-end; }
+    .ptr-label { font-weight: 600; font-size: 36px; white-space: nowrap; margin-right: 18px; }
+    .ptr-line { width: 150px; height: 4px; background: var(--ink, #0b0b0b); transform-origin: 0 50%; }
+    .ptr-dot { width: 16px; height: 16px; background: var(--ink, #0b0b0b); }
+
+    .s2-pg { position: absolute; left: 1990px; top: 70px; width: 480px; height: 680px; object-fit: cover; object-position: top; background: #fff; filter: blur(9px); }
+    #s2-grid { position: absolute; left: 120px; top: 60px; width: 1680px; height: 702px; opacity: 0; }
+    #s2-card { position: absolute; left: 780px; top: 296px; width: 360px; height: 230px; background: #fff; border: 5px solid var(--ink, #0b0b0b); opacity: 0; }
+    .s2-bar { position: absolute; left: 36px; height: 24px; background: var(--ink, #0b0b0b); }
+    #s2-b1 { top: 44px; width: 278px; } #s2-b2 { top: 100px; width: 278px; } #s2-b3 { top: 156px; width: 160px; }
+    #s2-hero { top: 806px; font-size: 112px; }
+    .s2-side { position: absolute; left: 1290px; top: 842px; font-weight: 700; font-size: 50px; white-space: nowrap; }
+  </style>
+  <div id="root" data-composition-id="s2-skim" data-width="1920" data-height="1080">
+
+    <div id="s2-stage" class="layer">
+      <div id="s2-pages" class="layer" data-layout-allow-overflow data-layout-ignore>
+        <img id="s2-p0" class="s2-pg" src="assets/img/page5.png" alt="" />
+        <img id="s2-p1" class="s2-pg" src="assets/img/page12.png" alt="" />
+        <img id="s2-p2" class="s2-pg" src="assets/img/page20.png" alt="" />
+        <img id="s2-p3" class="s2-pg" src="assets/img/page34.png" alt="" />
+        <img id="s2-p4" class="s2-pg" src="assets/img/page42.png" alt="" />
+        <img id="s2-p5" class="s2-pg" src="assets/img/page52.png" alt="" />
+        <img id="s2-p6" class="s2-pg" src="assets/img/page66.png" alt="" />
+        <img id="s2-p7" class="s2-pg" src="assets/img/page88.png" alt="" />
+        <img id="s2-p8" class="s2-pg" src="assets/img/page30.png" alt="" />
+        <img id="s2-p9" class="s2-pg" src="assets/img/page74.png" alt="" />
+      </div>
+      <img id="s2-grid" src="assets/img/all-pages.png" alt="" data-layout-ignore />
+      <div id="s2-card" data-layout-ignore><i id="s2-b1" class="s2-bar"></i><i id="s2-b2" class="s2-bar"></i><i id="s2-b3" class="s2-bar"></i></div>
+      <div id="s2-t1" class="clip" data-start="2.2" data-duration="5.9" data-track-index="1">
+        <div id="s2-hero" class="hero">Cưỡi ngựa xem hoa.</div>
+      </div>
+      <div id="s2-t2" class="clip" data-start="4.8" data-duration="1.6" data-track-index="2">
+        <div id="s2-count" class="s2-side">Cả cuốn: 269 trang</div>
+      </div>
+      <div id="s2-t3" class="clip" data-start="6.4" data-duration="1.7" data-track-index="3">
+        <div id="s2-left" class="s2-side">Đọng lại: vài dòng</div>
+      </div>
+    </div>
+    <div id="s2-flash" class="flash"></div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // E-ink motion: things refresh in steps and never slide.
+      const inkIn = (sel, t, d = 0.2) => tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "steps(3)" }, t);
+      const inkOut = (sel, t, d = 0.12) => tl.fromTo(sel, { opacity: 1 }, { opacity: 0, duration: d, ease: "steps(2)", immediateRender: false }, t);
+      // Full refresh of an e-ink surface: black for two frames, white for one, then the new content.
+      const refresh = (sel, t) => {
+        tl.set(sel, { opacity: 1, backgroundColor: "#0b0b0b" }, t);
+        tl.set(sel, { backgroundColor: "#f7f7f5" }, t + 0.067);
+        tl.set(sel, { opacity: 0 }, t + 0.1);
+      };
+
+      // Riding past the flowers: the book's real pages go by too fast to read.
+      tl.fromTo("#s2-p0", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 0);
+      tl.fromTo("#s2-p1", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 0.31);
+      tl.fromTo("#s2-p2", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 0.62);
+      tl.fromTo("#s2-p3", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 0.93);
+      tl.fromTo("#s2-p4", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 1.24);
+      tl.fromTo("#s2-p5", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 1.55);
+      tl.fromTo("#s2-p6", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 1.86);
+      tl.fromTo("#s2-p7", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 2.17);
+      tl.fromTo("#s2-p8", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 2.48);
+      tl.fromTo("#s2-p9", { x: 0 }, { x: -3000, duration: 0.44, ease: "none" }, 2.79);
+      inkIn("#s2-hero", 2.2);
+      // Everything that went by: all 269 pages of the book.
+      tl.fromTo("#s2-grid", { opacity: 0 }, { opacity: 1, duration: 0.24, ease: "steps(3)" }, 3.8);
+      inkIn("#s2-count", 4.8);
+      // What stays after a summary: the pages fade to ghosts, three lines remain.
+      tl.fromTo("#s2-grid", { opacity: 1 }, { opacity: 0.1, duration: 0.5, ease: "steps(4)", immediateRender: false }, 6.05);
+      tl.fromTo("#s2-card", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "steps(3)" }, 6.4);
+      inkIn("#s2-left", 6.4);
+      refresh("#s2-flash", 8.00);
+      window.__timelines["s2-skim"] = tl;
+    })();
+  </script>
+</template>

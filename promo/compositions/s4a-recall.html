@@ -1,0 +1,82 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+    #root { position: absolute; inset: 0; font-family: "Noto Sans", sans-serif; color: var(--ink, #0b0b0b); }
+    .layer { position: absolute; inset: 0; }
+    .hero { position: absolute; left: 130px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.14; white-space: nowrap; }
+    .quiet { position: absolute; left: 134px; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--quiet, #5f5f5b); white-space: nowrap; }
+    .flash { position: absolute; inset: 0; background: #0b0b0b; opacity: 0; }
+    .dev { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    .scr { position: absolute; left: 26px; top: 26px; width: 880px; height: 1248px; background: #f7f7f5; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 880px; height: 1189px; }
+    .ptr { position: absolute; left: 130px; width: 776px; height: 52px; display: flex; align-items: center; justify-content: flex-end; }
+    .ptr-label { font-weight: 600; font-size: 36px; white-space: nowrap; margin-right: 18px; }
+    .ptr-line { width: 150px; height: 4px; background: var(--ink, #0b0b0b); transform-origin: 0 50%; }
+    .ptr-dot { width: 16px; height: 16px; background: var(--ink, #0b0b0b); }
+
+    #s4a-iris { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; }
+    #s4a-off { position: absolute; inset: 0; background: #0b0b0b; }
+    .s4-hero { top: 320px; font-size: 84px; }
+    #s4a-p1 { top: 192px; } #s4a-p2 { top: 656px; } #s4a-p3 { top: 786px; }
+  </style>
+  <div id="root" data-composition-id="s4a-recall" data-width="1920" data-height="1080">
+
+    <div id="s4a-stage" class="layer">
+      <div id="s4a-dev" class="dev" data-layout-allow-overflow>
+        <div class="scr">
+          <video id="s4a-v1" class="clip shot" data-start="0.4" data-duration="4.91" data-media-start="17.2" data-track-index="1" muted playsinline src="assets/footage/seg4.mp4"></video>
+          <video id="s4a-v2" class="clip shot" data-start="5.31" data-duration="3.69" data-media-start="29.6" data-track-index="2" muted playsinline src="assets/footage/seg4.mp4"></video>
+          <div id="s4a-off"></div>
+          <div id="s4a-flash" class="flash"></div>
+        </div>
+      </div>
+      <div id="s4a-t1" class="clip" data-start="0.5" data-duration="1.8" data-track-index="3">
+        <div id="s4a-h1" class="hero s4-hero">Mở lại sách<br />đang đọc dở</div>
+      </div>
+      <div id="s4a-t2" class="clip" data-start="2.3" data-duration="6.7" data-track-index="4">
+        <div id="s4a-h2" class="hero s4-hero">AI nhắc lại<br />chương đang đọc</div>
+      </div>
+      <div id="s4a-p1" class="ptr"><span class="ptr-label">tóm tắt các chương trước</span><i class="ptr-line"></i><i class="ptr-dot"></i></div>
+      <div id="s4a-p2" class="ptr"><span class="ptr-label">phần đang đọc dở</span><i class="ptr-line"></i><i class="ptr-dot"></i></div>
+      <div id="s4a-p3" class="ptr"><span class="ptr-label">điều cần nhớ</span><i class="ptr-line"></i><i class="ptr-dot"></i></div>
+    </div>
+    <div id="s4a-iris" data-layout-allow-overflow data-layout-ignore></div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // E-ink motion: things refresh in steps and never slide.
+      const inkIn = (sel, t, d = 0.2) => tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "steps(3)" }, t);
+      const inkOut = (sel, t, d = 0.12) => tl.fromTo(sel, { opacity: 1 }, { opacity: 0, duration: d, ease: "steps(2)", immediateRender: false }, t);
+      // Full refresh of an e-ink surface: black for two frames, white for one, then the new content.
+      const refresh = (sel, t) => {
+        tl.set(sel, { opacity: 1, backgroundColor: "#0b0b0b" }, t);
+        tl.set(sel, { backgroundColor: "#f7f7f5" }, t + 0.067);
+        tl.set(sel, { opacity: 0 }, t + 0.1);
+      };
+
+      // In: the dark flood from the last scene shrinks back into the device.
+      tl.fromTo("#s4a-iris", { scale: 3.2 }, { scale: 1, duration: 0.42, ease: "expo.out" }, 0);
+      tl.set("#s4a-iris", { opacity: 0 }, 0.42);
+      refresh("#s4a-flash", 0.4);
+      tl.set("#s4a-off", { opacity: 0 }, 0.45);
+      inkIn("#s4a-h1", 0.5);
+      inkIn("#s4a-h2", 2.3);
+      const pointer = (id, t, out) => {
+        tl.fromTo(id + " .ptr-label", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "steps(3)" }, t);
+        tl.fromTo(id + " .ptr-line", { scaleX: 0 }, { scaleX: 1, duration: 0.3, ease: "expo.out" }, t + 0.1);
+        tl.fromTo(id + " .ptr-dot", { opacity: 0 }, { opacity: 1, duration: 0.01 }, t + 0.36);
+        if (out) tl.fromTo(id, { opacity: 1 }, { opacity: 0, duration: 0.12, ease: "steps(2)", immediateRender: false }, out);
+      };
+      pointer("#s4a-p1", 2.53, 5.46);
+      pointer("#s4a-p2", 3.91, 5.46);
+      pointer("#s4a-p3", 6.81, null);
+      window.__timelines["s4a-recall"] = tl;
+    })();
+  </script>
+</template>

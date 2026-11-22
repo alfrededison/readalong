@@ -1,0 +1,118 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+    #root { position: absolute; inset: 0; font-family: "Noto Sans", sans-serif; color: var(--ink, #0b0b0b); }
+    .layer { position: absolute; inset: 0; }
+    .hero { position: absolute; left: 130px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.14; white-space: nowrap; }
+    .quiet { position: absolute; left: 134px; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--quiet, #5f5f5b); white-space: nowrap; }
+    .flash { position: absolute; inset: 0; background: #0b0b0b; opacity: 0; }
+    .dev { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    .scr { position: absolute; left: 26px; top: 26px; width: 880px; height: 1248px; background: #f7f7f5; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 880px; height: 1189px; }
+    .ptr { position: absolute; left: 130px; width: 776px; height: 52px; display: flex; align-items: center; justify-content: flex-end; }
+    .ptr-label { font-weight: 600; font-size: 36px; white-space: nowrap; margin-right: 18px; }
+    .ptr-line { width: 150px; height: 4px; background: var(--ink, #0b0b0b); transform-origin: 0 50%; }
+    .ptr-dot { width: 16px; height: 16px; background: var(--ink, #0b0b0b); }
+
+    .s4-hero { top: 320px; font-size: 84px; }
+    #s4b-pagewrap { position: absolute; left: -133px; top: -44px; width: 1180px; height: 1670px; }
+    #s4b-page { position: absolute; left: 0; top: 0; width: 1180px; height: 1670px; }
+    .s4b-hl { position: absolute; height: 32px; background: var(--accent, #ffb000); mix-blend-mode: multiply; transform-origin: 0 50%; }
+    #s4b-hl1 { left: 681px; top: 333px; width: 324px; }
+    #s4b-hl2 { left: 142px; top: 362px; width: 217px; }
+    #s4b-quote { top: 560px; width: 740px; white-space: normal; font-size: 40px; }
+    #s4b-src { top: 690px; font-size: 32px; }
+    #s4b-toastrow { position: absolute; left: 0; top: 22px; width: 880px; display: flex; justify-content: center; opacity: 0; }
+    #s4b-toast { background: #fff; border: 3px solid #0b0b0b; padding: 10px 12px; font-size: 30px; line-height: 1.3; white-space: nowrap; color: #0b0b0b; }
+    #s4b-viewer { position: absolute; left: 20px; top: 20px; width: 840px; height: 1168px; background: #fff; border: 3px solid #0b0b0b; border-radius: 14px; opacity: 0; color: #0b0b0b; }
+    #s4b-vbar { height: 70px; border-bottom: 3px solid #0b0b0b; display: flex; align-items: center; padding: 0 22px; font-weight: 700; font-size: 33px; }
+    #s4b-burger { width: 30px; height: 22px; margin-right: 22px; border-top: 3px solid #0b0b0b; border-bottom: 3px solid #0b0b0b; position: relative; }
+    #s4b-burger::after { content: ""; position: absolute; left: 0; right: 0; top: 6.5px; height: 3px; background: #0b0b0b; }
+    #s4b-x { margin-left: auto; width: 30px; height: 30px; position: relative; }
+    #s4b-x::before, #s4b-x::after { content: ""; position: absolute; left: -4px; top: 13px; width: 38px; height: 3px; background: #0b0b0b; }
+    #s4b-x::before { rotate: 45deg; } #s4b-x::after { rotate: -45deg; }
+    #s4b-vbody { padding: 26px 22px; font-size: 28px; line-height: 39px; }
+    #s4b-vbody p { margin: 0 0 39px; }
+    #s4b-h3 { top: 290px; }
+    #s4b-note { top: 540px; }
+    #s4b-p1 { top: 428px; }
+  </style>
+  <div id="root" data-composition-id="s4b-ahead" data-width="1920" data-height="1080">
+
+    <div id="s4b-stage" class="layer">
+      <div id="s4b-dev" class="dev" data-layout-allow-overflow>
+        <div class="scr">
+          <div id="s4b-pagewrap">
+            <img id="s4b-page" src="assets/img/page30.png" alt="" />
+            <i id="s4b-hl1" class="s4b-hl"></i><i id="s4b-hl2" class="s4b-hl"></i>
+          </div>
+          <div id="s4b-toastrow"><div id="s4b-toast">Chỗ để ngỏ ở trang này đã có lời giải: Đọc cùng AI</div></div>
+          <div id="s4b-viewer">
+            <div id="s4b-vbar"><i id="s4b-burger"></i>Cài cắm và giải đáp<i id="s4b-x"></i></div>
+            <div id="s4b-vbody">
+              <p>ĐƯỢC CÀI CẮM (CHAPTER 1: SCALE FROM ZERO TO MILLIONS OF USERS)<br />Tác giả đề cập đến kỹ thuật Hash đồng nhất (Consistent hashing) sẽ được thảo luận chi tiết ở Chương 5 để giải quyết vấn đề resharding dữ liệu.</p>
+              <p id="s4b-payoff">ĐƯỢC GIẢI ĐÁP (CHAPTER 5: DESIGN CONSISTENT HASHING)<br />Chương này đi sâu giải thích chi tiết khái niệm, nguyên lý hoạt động của Hash đồng nhất (Consistent hashing) và cách kỹ thuật này khắc phục hiện tượng phân phối lại dữ liệu tràn lan.</p>
+            </div>
+          </div>
+          <div id="s4b-flash" class="flash"></div>
+        </div>
+      </div>
+      <div id="s4b-t1" class="clip" data-start="0.2" data-duration="2.87" data-track-index="1">
+        <div id="s4b-h1" class="hero s4-hero">Sách hẹn<br />“hồi sau sẽ rõ”?</div>
+      </div>
+      <div id="s4b-t2" class="clip" data-start="1.3" data-duration="2.87" data-track-index="2">
+        <div id="s4b-quote" class="quiet">“Consistent hashing, which will be discussed in Chapter 5…”</div>
+        <div id="s4b-src" class="quiet">trang 30</div>
+      </div>
+      <div id="s4b-t3" class="clip" data-start="3.07" data-duration="1.25" data-track-index="3">
+        <div id="s4b-h2" class="hero s4-hero">Muốn biết luôn?</div>
+      </div>
+      <div id="s4b-t4" class="clip" data-start="4.32" data-duration="4.28" data-track-index="4">
+        <div id="s4b-h3" class="hero s4-hero">AI giải thích luôn</div>
+      </div>
+      <div id="s4b-t5" class="clip" data-start="5.9" data-duration="2.7" data-track-index="5">
+        <div id="s4b-note" class="quiet">Khỏi phải lật trang,<br />khi bạn cho phép nói trước</div>
+      </div>
+      <div id="s4b-p1" class="ptr"><span class="ptr-label">lời giải ở chương 5</span><i class="ptr-line"></i><i class="ptr-dot"></i></div>
+    </div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // E-ink motion: things refresh in steps and never slide.
+      const inkIn = (sel, t, d = 0.2) => tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "steps(3)" }, t);
+      const inkOut = (sel, t, d = 0.12) => tl.fromTo(sel, { opacity: 1 }, { opacity: 0, duration: d, ease: "steps(2)", immediateRender: false }, t);
+      // Full refresh of an e-ink surface: black for two frames, white for one, then the new content.
+      const refresh = (sel, t) => {
+        tl.set(sel, { opacity: 1, backgroundColor: "#0b0b0b" }, t);
+        tl.set(sel, { backgroundColor: "#f7f7f5" }, t + 0.067);
+        tl.set(sel, { opacity: 0 }, t + 0.1);
+      };
+
+      refresh("#s4b-flash", 0);
+      inkIn("#s4b-h1", 0.2);
+      // The book's own sentence, marked.
+      tl.fromTo("#s4b-hl1", { scaleX: 0 }, { scaleX: 1, duration: 0.25, ease: "power2.out" }, 0.85);
+      tl.fromTo("#s4b-hl2", { scaleX: 0 }, { scaleX: 1, duration: 0.2, ease: "power2.out" }, 1.1);
+      inkIn("#s4b-quote", 1.3);
+      inkIn("#s4b-src", 1.45);
+      tl.fromTo("#s4b-toastrow", { opacity: 0 }, { opacity: 1, duration: 0.14, ease: "steps(2)" }, 2.3);
+      inkIn("#s4b-h2", 3.07);
+      refresh("#s4b-flash", 4.12);
+      tl.set("#s4b-toastrow", { opacity: 0 }, 4.17);
+      tl.set(".s4b-hl", { opacity: 0 }, 4.17);
+      tl.fromTo("#s4b-viewer", { opacity: 0 }, { opacity: 1, duration: 0.01 }, 4.17);
+      inkIn("#s4b-h3", 4.32);
+      inkIn("#s4b-note", 5.9);
+      tl.fromTo("#s4b-p1 .ptr-label", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "steps(3)" }, 4.77);
+      tl.fromTo("#s4b-p1 .ptr-line", { scaleX: 0 }, { scaleX: 1, duration: 0.3, ease: "expo.out" }, 4.87);
+      tl.fromTo("#s4b-p1 .ptr-dot", { opacity: 0 }, { opacity: 1, duration: 0.01 }, 5.13);
+      window.__timelines["s4b-ahead"] = tl;
+    })();
+  </script>
+</template>

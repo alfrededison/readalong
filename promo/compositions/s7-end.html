@@ -1,0 +1,65 @@
+<template>
+  <style>
+    @font-face {
+      font-family: "Noto Sans";
+      src: url("assets/fonts/NotoSans.ttf");
+      font-weight: 100 900;
+      font-stretch: 62.5% 100%;
+    }
+    #root { position: absolute; inset: 0; font-family: "Noto Sans", sans-serif; color: var(--ink, #0b0b0b); }
+    .layer { position: absolute; inset: 0; }
+    .hero { position: absolute; left: 130px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.14; white-space: nowrap; }
+    .quiet { position: absolute; left: 134px; font-weight: 500; font-size: 44px; line-height: 1.25; color: var(--quiet, #5f5f5b); white-space: nowrap; }
+    .flash { position: absolute; inset: 0; background: #0b0b0b; opacity: 0; }
+    .dev { position: absolute; left: 914px; top: 54px; width: 932px; height: 1300px; background: var(--bezel, #1c1c1c); border-radius: 34px; box-shadow: 0 30px 60px rgba(0, 0, 0, 0.18); }
+    .scr { position: absolute; left: 26px; top: 26px; width: 880px; height: 1248px; background: #f7f7f5; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 880px; height: 1189px; }
+    .ptr { position: absolute; left: 130px; width: 776px; height: 52px; display: flex; align-items: center; justify-content: flex-end; }
+    .ptr-label { font-weight: 600; font-size: 36px; white-space: nowrap; margin-right: 18px; }
+    .ptr-line { width: 150px; height: 4px; background: var(--ink, #0b0b0b); transform-origin: 0 50%; }
+    .ptr-dot { width: 16px; height: 16px; background: var(--ink, #0b0b0b); }
+
+    #s7-white { position: absolute; inset: 0; background: #f7f7f5; }
+    .s7-row { position: absolute; left: 0; width: 1920px; display: flex; justify-content: center; white-space: nowrap; }
+    #s7-name { top: 318px; font-weight: 800; font-size: 150px; letter-spacing: -0.02em; line-height: 1.14; }
+    #s7-mark { position: relative; display: inline-block; }
+    .s7-ch { display: inline-block; opacity: 0; }
+    #s7-under { position: absolute; left: 0; right: 0; bottom: -10px; height: 18px; background: var(--accent, #ffb000); transform-origin: 0 50%; }
+    #s7-platform { top: 574px; font-weight: 500; font-size: 46px; color: var(--quiet, #5f5f5b); }
+    #s7-cta { top: 672px; font-weight: 700; font-size: 52px; }
+  </style>
+  <div id="root" data-composition-id="s7-end" data-width="1920" data-height="1080">
+
+    <div id="s7-t1" class="clip" data-start="0.1" data-duration="4.9" data-track-index="1">
+      <div id="s7-name" class="s7-row"><span id="s7-mark"><span class="s7-ch">Đ</span><span class="s7-ch">ọ</span><span class="s7-ch">c</span><span class="s7-ch">&nbsp;</span><span class="s7-ch">c</span><span class="s7-ch">ù</span><span class="s7-ch">n</span><span class="s7-ch">g</span><span class="s7-ch">&nbsp;</span><span class="s7-ch">A</span><span class="s7-ch">I</span><i id="s7-under"></i></span></div>
+    </div>
+    <div id="s7-t2" class="clip" data-start="1.76" data-duration="3.24" data-track-index="2">
+      <div id="s7-platform" class="s7-row">Plugin cho KOReader · EPUB và PDF</div>
+    </div>
+    <div id="s7-t3" class="clip" data-start="2.26" data-duration="2.74" data-track-index="3">
+      <div id="s7-cta" class="s7-row">Dùng API key của chính bạn</div>
+    </div>
+    <div id="s7-white" data-layout-ignore></div>
+  </div>
+  <script>
+    (() => {
+      const tl = gsap.timeline({ paused: true });
+      // E-ink motion: things refresh in steps and never slide.
+      const inkIn = (sel, t, d = 0.2) => tl.fromTo(sel, { opacity: 0 }, { opacity: 1, duration: d, ease: "steps(3)" }, t);
+      const inkOut = (sel, t, d = 0.12) => tl.fromTo(sel, { opacity: 1 }, { opacity: 0, duration: d, ease: "steps(2)", immediateRender: false }, t);
+      // Full refresh of an e-ink surface: black for two frames, white for one, then the new content.
+      const refresh = (sel, t) => {
+        tl.set(sel, { opacity: 1, backgroundColor: "#0b0b0b" }, t);
+        tl.set(sel, { backgroundColor: "#f7f7f5" }, t + 0.067);
+        tl.set(sel, { opacity: 0 }, t + 0.1);
+      };
+
+      tl.set("#s7-white", { opacity: 0 }, 0.07);
+      tl.fromTo(".s7-ch", { opacity: 0 }, { opacity: 1, duration: 0.14, ease: "steps(2)", stagger: 0.06 }, 0.2);
+      tl.fromTo("#s7-under", { scaleX: 0 }, { scaleX: 1, duration: 0.35, ease: "expo.out" }, 1.0);
+      inkIn("#s7-platform", 1.76);
+      inkIn("#s7-cta", 2.26);
+      window.__timelines["s7-end"] = tl;
+    })();
+  </script>
+</template>
