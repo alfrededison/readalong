@@ -141,7 +141,7 @@ end
 -- Extract the chapter and set up the work item. Returns false when the
 -- chapter needed no request (too short) and was closed right away.
 function Ingest:prepare(ch)
-    local text = Extractor.chapterText(self.plugin.ui.document, ch)
+    local text, offsets = Extractor.chapterText(self.plugin.ui.document, ch)
     if #RaUtil.trim(text) < Extractor.MIN_CHAPTER_BYTES then
         Store.saveChapterResult(self.plugin.book.hash, ch.idx, "done", "")
         self.plugin:onChapterIngested(ch.idx)
@@ -151,6 +151,7 @@ function Ingest:prepare(ch)
     self.work = {
         ch = ch,
         text = text,
+        offsets = offsets,
         parts = Extractor.splitText(text, max_bytes),
         part_i = 1,
         summaries = {},
@@ -270,7 +271,7 @@ function Ingest:applyPart(data)
             local id = type(p) == "table" and tonumber(p.thread_id)
             if id and known[id] and type(p.text) == "string" and RaUtil.trim(p.text) ~= "" then
                 -- Quote not found: anchor to the chapter start rather than drop it.
-                local frac = Extractor.locate(w.text, p.quote) or 0
+                local frac = Extractor.locate(w.text, p.quote, w.offsets) or 0
                 Store.resolveThread(hash, id, idx + frac, RaUtil.truncate(RaUtil.trim(p.text), 600))
                 known[id] = nil
             end
@@ -281,7 +282,7 @@ function Ingest:applyPart(data)
         for i, s in ipairs(data.setups) do
             if i > Ingest.MAX_SETUPS then break end
             if type(s) == "table" and type(s.text) == "string" and RaUtil.trim(s.text) ~= "" then
-                local frac = Extractor.locate(w.text, s.quote) or 0
+                local frac = Extractor.locate(w.text, s.quote, w.offsets) or 0
                 Store.addThread(hash, idx + frac, RaUtil.truncate(RaUtil.trim(s.text), 400))
             end
         end

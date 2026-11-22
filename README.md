@@ -12,7 +12,7 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
 ## Cài đặt
 
 1. Chép cả thư mục `readalong.koplugin` vào `koreader/plugins/` (trên Android/Boox thường là `/sdcard/koreader/plugins/`).
-2. Khởi động lại KOReader, mở một cuốn EPUB.
+2. Khởi động lại KOReader, mở một cuốn EPUB hoặc PDF.
 3. Menu trên cùng → tab công cụ → **Đọc cùng AI** → **Cài đặt**:
    - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc tùy chỉnh).
    - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần.
@@ -23,24 +23,28 @@ Mọi nhà cung cấp đều được gọi qua chuẩn OpenAI-compatible (`/cha
 
 ## Tình trạng kiểm thử
 
-Bản này **chưa được chạy trên KOReader thật**. Đã làm:
+Đã chạy trên KOReader thật (v2026.07.1, máy ảo Android cấu hình Boox Poke 5) với một cuốn PDF 269 trang và nhà cung cấp giả lập (`tests/mock_llm.py`): hỏi khi mở sách mới, thử kết nối, nạp nền qua tiến trình con, báo trang có giải đáp, nhảy tới chỗ cài cắm, nhắc lại thủ công và tự nhắc lại khi mở lại sách. Ngoài ra:
 
 - Đối chiếu từng API được dùng với mã nguồn KOReader (commit ngày 21/11/2026) và lua-ljsqlite3.
 - Kiểm tra cú pháp mọi file bằng LuaJIT.
-- 255 phép kiểm trong `tests/` chạy logic thật của plugin với KOReader giả lập: cắt chương, định vị đoạn trích, hàng đợi nạp, lùi khi lỗi, lọc chống spoil, tạo bản nhắc lại, dựng menu.
+- 310 phép kiểm trong `tests/` chạy logic thật của plugin với KOReader giả lập: cắt chương, định vị đoạn trích, hàng đợi nạp, lùi khi lỗi, lọc chống spoil, tạo bản nhắc lại, dựng menu, sách PDF.
+- Chạy cả plugin trên một PDF thật (269 trang, mục lục 19 mục): text lấy bằng PyMuPDF theo đúng cấu trúc dữ liệu MuPDF của KOReader trả về, model được giả lập.
 
 Chưa kiểm chứng được, cần thử trên máy:
 
-- Gọi HTTPS thật và tiến trình con trên Android/Boox. Nếu màn hình đơ hoặc plugin lỗi khi gọi AI, tắt **Gọi mạng trong tiến trình con** trong Cài đặt.
-- Giao diện thật: hộp thoại, bàn phím, thông báo trên màn e-ink.
-- Lấy text tới hết trang cuối của sách (dùng thủ thuật nhảy tới trang cuối rồi quay lại).
+- Gọi HTTPS tới nhà cung cấp thật (mới thử HTTP tới server giả). Nếu màn hình đơ hoặc plugin lỗi khi gọi AI, tắt **Gọi mạng trong tiến trình con** trong Cài đặt.
+- Màn e-ink thật và nhập liệu bằng bàn phím ảo của KOReader.
+- Sách EPUB trên KOReader thật (mới chạy PDF).
+- Lấy text tới hết trang cuối của sách EPUB (dùng thủ thuật nhảy tới trang cuối rồi quay lại).
+- Tốc độ lấy text PDF trên máy e-ink (mỗi chương đọc vài chục trang một lần, ngay trên luồng giao diện).
 - Chất lượng prompt với từng model.
 
-Khi lỗi, xem `crash.log` trong thư mục koreader và tìm dòng có `ReadAlong`.
+Khi lỗi, xem `crash.log` trong thư mục koreader (trên Android: `adb logcat`) và tìm dòng có `ReadAlong` hoặc `readalong.koplugin`.
 
 ## Giới hạn của bản 0.1
 
-- Chỉ sách dàn trang lại được (EPUB, FB2, MOBI…). PDF và DjVu chưa hỗ trợ.
+- PDF và DjVu cần có lớp chữ. Bản scan, ảnh, truyện tranh không dùng được (menu sẽ báo).
+- PDF: chương lấy từ mục lục của file; không có mục lục thì cắt mỗi 20 trang. Header, footer và chú thích hình vẫn nằm lẫn trong text gửi đi.
 - Vị trí cài cắm và giải đáp chính xác tới mức trang, không tới từng dòng.
 - Chỉ có handler OpenAI-compatible. Chưa có handler API gốc của Anthropic và Gemini.
 - Chưa có note từ highlight.
@@ -67,5 +71,13 @@ Khi lỗi, xem `crash.log` trong thư mục koreader và tìm dòng có `ReadAlo
 pip install lupa
 python3 tests/run_tests.py
 ```
+
+Chạy cả plugin trên một file PDF (cần `pip install pymupdf`):
+
+```
+python3 tests/run_tests.py --book sach.pdf
+```
+
+Mặc định model được giả lập. Muốn gửi request thật, đặt thêm `READALONG_BASE_URL`, `READALONG_MODEL`, `READALONG_API_KEY` (và `READALONG_RPM`, mặc định 6).
 
 Giấy phép: AGPL-3.0, cùng giấy phép với KOReader.

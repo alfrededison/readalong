@@ -1,109 +1,6 @@
 -- Test suite for readalong.koplugin, run under LuaJIT with KOReader stubbed.
 package.path = PLUGIN .. "/?.lua;" .. TESTDIR .. "/?.lua;" .. package.path
-
-local failures, passed = 0, 0
-local function check(cond, name)
-    if cond then
-        passed = passed + 1
-    else
-        failures = failures + 1
-        print("FAIL: " .. name)
-    end
-end
-local function eq(a, b, name)
-    check(a == b, name .. " (got " .. tostring(a) .. ", want " .. tostring(b) .. ")")
-end
-
--- Virtual clock ---------------------------------------------------------------
-local clock = 1800000000
-local real_time = os.time
-os.time = function(t) if t then return real_time(t) end return clock end
-
--- KOReader stubs --------------------------------------------------------------
-local json = require("json")
-package.loaded["json"] = json
-package.loaded["logger"] = { warn = function() end, err = function(...) print("ERR", ...) end,
-                             dbg = function() end, info = function() end }
-package.loaded["gettext"] = function(s) return s end
-package.loaded["datastorage"] = { getSettingsDir = function() return "/tmp" end }
-package.loaded["device"] = { canUseWAL = function() return false end,
-                             screen = { getWidth = function() return 600 end, getHeight = function() return 800 end } }
-
-local settings_data = {}
-package.loaded["luasettings"] = {
-    open = function()
-        return {
-            readSetting = function(_, k) return settings_data[k] end,
-            saveSetting = function(_, k, v) settings_data[k] = v end,
-            flush = function() end,
-        }
-    end,
-}
-
--- Scheduler with a virtual clock.
-local tasks = {}
-local UIManager = {}
-function UIManager:scheduleIn(delay, fn) tasks[#tasks + 1] = { at = clock + delay, fn = fn } end
-function UIManager:nextTick(fn) self:scheduleIn(0, fn) end
-function UIManager:unschedule(fn)
-    for i = #tasks, 1, -1 do if tasks[i].fn == fn then table.remove(tasks, i) end end
-end
-function UIManager:preventStandby() end
-function UIManager:allowStandby() end
-function UIManager:show() end
-function UIManager:close() end
-package.loaded["ui/uimanager"] = UIManager
--- Run scheduled tasks until the virtual clock reaches `until_t`.
-local function runUntil(until_t)
-    while true do
-        table.sort(tasks, function(a, b) return a.at < b.at end)
-        local t = tasks[1]
-        if not t or t.at > until_t then break end
-        table.remove(tasks, 1)
-        if t.at > clock then clock = t.at end
-        t.fn()
-    end
-    if until_t > clock then clock = until_t end
-end
-
-local online = true
-package.loaded["ui/network/manager"] = { isConnected = function() return online end }
-
--- ljsqlite3 shim over the Python sqlite3 bridge.
-local SQ3 = {}
-function SQ3.open(path)
-    local h = py_sql.open(path)
-    local conn = {}
-    function conn:exec(sql) py_sql.exec(h, sql) end
-    function conn:rowexec(sql)
-        local rows = py_sql.query(h, sql, {}, 0)
-        return rows[1] and rows[1][1]
-    end
-    function conn:prepare(sql)
-        local stmt = { args = {}, n = 0 }
-        function stmt:bind(...)
-            self.n = select("#", ...)
-            self.args = { ... }
-            self.rows = nil
-            return self
-        end
-        function stmt:step()
-            if not self.rows then
-                self.rows = py_sql.query(h, sql, self.args, self.n)
-                self.i = 0
-            end
-            self.i = self.i + 1
-            return self.rows[self.i]
-        end
-        function stmt:clearbind() self.args = {} self.n = 0 return self end
-        function stmt:reset() self.rows = nil return self end
-        function stmt:close() end
-        return stmt
-    end
-    function conn:close() py_sql.close(h) end
-    return conn
-end
-package.loaded["lua-ljsqlite3/init"] = SQ3
+dofile(TESTDIR .. "/stubs.lua")
 
 -- Modules under test ----------------------------------------------------------
 local RaUtil = require("readalong/rautil")
@@ -499,30 +396,7 @@ end
 
 -- 8. main.lua smoke test with stubbed widgets -------------------------------------------
 do
-    local shown = {}
-    UIManager.show = function(_, w) shown[#shown + 1] = w end
-    UIManager.close = function() end
-    local function widget(kind)
-        return { new = function(_, o) o = o or {} o.kind = kind
-            o.onShowKeyboard = function() end
-            return o end }
-    end
-    for _, name in ipairs{ "buttondialog", "confirmbox", "infomessage", "inputdialog",
-                           "multiinputdialog", "notification", "textviewer" } do
-        package.loaded["ui/widget/" .. name] = widget(name)
-    end
-    package.loaded["ui/event"] = { new = function(_, name, arg) return { name = name, arg = arg } end }
-    package.loaded["ui/widget/container/widgetcontainer"] = {
-        extend = function(_, o)
-            o.__index = o
-            o.new = function(cls, inst) inst = setmetatable(inst or {}, cls) inst:init() return inst end
-            return o
-        end,
-    }
-    package.loaded["util"] = {
-        partialMD5 = function() return "md5-from-file" end,
-        splitFilePathName = function(p) return "/books/", "truyen.epub" end,
-    }
+    local shown = installUiStubs()
     local ReadAlong = dofile(PLUGIN .. "/main.lua")
 
     local pages = { s1 = 1, s2 = 11, s3 = 31 }
@@ -557,7 +431,7 @@ do
     settings_data = { base_url = "http://ollama.test/v1", model = "m1", api_key = "", preset = "ollama",
                       rpm = 60, use_subprocess = false, ask_new_book = true, auto_brief = true,
                       notify_threads = true, short_gap_h = 8, long_gap_h = 72, language = "tiếng Việt" }
-    local plugin = ReadAlong:new{ ui = ui }
+    local plugin = ReadAlong:new(pluginAttrs(ui))
     check(plugin.db_ok, "main: database opened")
     check(menu_host.plugin == plugin, "main: menu registered")
 
@@ -653,11 +527,207 @@ do
     check(plugin.book.spoil, "main: spoil flag toggled")
     plugin:showThread(plugin.threads[2], plugin:getPosition())
     check(shown[#shown].text:find("BÍ MẬT", 1, true) ~= nil, "main: spoil on shows the payoff")
+    -- Spoilers on: a page holding a setup that is answered later gets a toast.
+    current_page = 11
+    before = #shown
+    plugin:afterPageTurn()
+    eq(shown[before + 1] and shown[before + 1].kind, "notification", "main: toast on a setup page with spoilers on")
+    check(shown[before + 1].text:find("để ngỏ", 1, true) ~= nil, "main: setup toast text")
+    current_page = 16
     plugin:onPageUpdate()
     plugin:onCloseDocument()
     check(not plugin.active and plugin.ingest == nil, "main: cleaned up on close")
     runUntil(clock + 600) -- nothing left that could fire on a closed book
     Store.deleteBookData("smokebook")
+end
+
+-- 9. Paged books (PDF, DjVu) --------------------------------------------------------------
+do
+    -- Text boxes as MuPDF returns them: lines of { word = … }.
+    local function boxes(text)
+        local lines = {}
+        for l in (text .. "\n"):gmatch("(.-)\n") do
+            local line = {}
+            for w in l:gmatch("%S+") do line[#line + 1] = { word = w, x0 = 0, y0 = 0, x1 = 1, y1 = 1 } end
+            if #line > 0 then lines[#lines + 1] = line end
+        end
+        return lines
+    end
+    local page_texts = {}
+    for p = 1, 30 do
+        page_texts[p] = string.format("Trang %d. ", p) .. string.rep("Nội dung trang " .. p .. " khá dài. ", 10)
+    end
+    page_texts[12] = "Rất ngắn."
+    page_texts[13] = "Đoạn đầu có từ bị ngắt dis-\ntributed qua dòng.\nCâu bí ẩn nằm ở trang mười ba.\n"
+        .. string.rep("Phần còn lại của trang. ", 20)
+    local pdoc = {
+        file = "/books/sach.pdf",
+        getPageCount = function() return 30 end,
+        getPageTextBoxes = function(_, p) return boxes(page_texts[p] or "") end,
+    }
+    local pui = { paging = {}, document = pdoc,
+        toc = { fillToc = function() end, toc = {
+            { title = "Bìa", page = 1, depth = 1 },
+            { title = "Chương 1", page = 3, depth = 1 },
+            { title = "1.1", page = 4, depth = 2 },
+            { title = "Chương 2", page = 11, depth = 1 },
+            { title = "Lỗi", page = 99, depth = 1 },
+            { title = "Chương 3", page = 21, depth = 1 },
+        } } }
+    check(Extractor.isSupported(pui), "paged: pdf supported")
+    check(Extractor.isPaged(pui), "paged: detected")
+    check(not Extractor.isPaged({ rolling = {}, document = {} }), "paged: epub is not paged")
+    eq(Extractor.xpPage("page:12"), 12, "paged: boundary parse")
+    eq(Extractor.xpPage("/body/DocFragment[2]"), nil, "paged: xpointer is not a page")
+    check(Extractor.hasTextLayer(pdoc), "paged: text layer found")
+
+    local t13 = Extractor.pageText(pdoc, 13)
+    check(t13:find("distributed qua", 1, true) ~= nil, "paged: hyphenated word glued back")
+    check(t13:find("dis-", 1, true) == nil, "paged: hyphen dropped")
+
+    local text, offsets = Extractor.pagesText(pdoc, 11, 14)
+    eq(#offsets, 5, "paged: one offset per page plus end")
+    eq(offsets[5], #text + 1, "paged: last offset is the end")
+    check(text:find("Rất ngắn.", offsets[2], true) == offsets[2], "paged: offset points at page start")
+    check(text:find("Đoạn đầu", offsets[3], true) == offsets[3], "paged: offset of the next page")
+
+    local built = Extractor.buildChapters(pui)
+    eq(#built, 4, "paged: chapters from toc (short and out-of-range entries handled)")
+    eq(built[2].title, "Chương 1", "paged: chapter title")
+    eq(built[2].start_xp, "page:3", "paged: start boundary")
+    eq(built[1].end_xp, "page:3", "paged: cover stays out of chapter 1")
+    eq(built[2].end_xp, "page:11", "paged: subsection merged into chapter")
+    eq(built[4].end_xp, "", "paged: last chapter to the end")
+    local ch2 = { start_xp = "page:11", end_xp = "page:21" }
+    local ctext, coffs = Extractor.chapterText(pdoc, ch2)
+    eq(#coffs, 11, "paged: chapter spans pages 11..20")
+    check(ctext:find("Trang 20.", 1, true) and not ctext:find("Trang 21.", 1, true), "paged: chapter stops before next")
+    local _, last_offs = Extractor.chapterText(pdoc, { start_xp = "page:21", end_xp = "" })
+    eq(#last_offs, 11, "paged: last chapter runs to the last page")
+
+    -- Page 12 is tiny, page 13 holds the quote: the fraction must land on page 13.
+    local f = Extractor.locate(ctext, "Câu bí ẩn nằm ở trang mười ba.", coffs)
+    check(f and f >= 0.2 and f < 0.3, "paged: quote located by page (" .. tostring(f) .. ")")
+    local byte_f = Extractor.locate(ctext, "Câu bí ẩn nằm ở trang mười ba.")
+    check(byte_f and byte_f ~= f, "paged: page fraction differs from byte fraction")
+    eq(Extractor.locate(ctext, "không có câu này ở đâu hết", coffs), nil, "paged: locate miss")
+
+    -- A quote that opens a page must map back to that page, whatever the
+    -- chapter index and length (floating point near page edges).
+    local edge_fail = 0
+    for n = 2, 60 do
+        local offs, parts = {}, {}
+        local at = 1
+        for k = 1, n do
+            offs[k] = at
+            local t = "Mởđầu" .. k .. " trang có nội dung riêng.\n\n"
+            parts[k] = t
+            at = at + #t
+        end
+        offs[n + 1] = at
+        local body = table.concat(parts)
+        for k = 1, n do
+            local fr = Extractor.locate(body, "Mởđầu" .. k .. " trang có nội dung riêng.", offs)
+            for idx = 1, 40, 3 do
+                local pos = idx + fr
+                if math.floor((pos - idx) * n) ~= k - 1 then edge_fail = edge_fail + 1 end
+            end
+        end
+    end
+    eq(edge_fail, 0, "paged: page-start quotes map back to their page")
+
+    -- Hyphenated words are glued back across lines, accented letters too.
+    local hdoc = { getPageTextBoxes = function() return boxes(
+        "Từ tiế-\nng Việt và Ngư-\nời thứ hai; bộ đi-\nều khiển; Ša-\nšo; giữ well-\nKnown hoa; số 3-\n4 trang") end }
+    local ht = Extractor.pageText(hdoc, 1)
+    check(ht:find("tiếng Việt", 1, true) ~= nil, "paged: vietnamese hyphen joined")
+    check(ht:find("Người thứ", 1, true) ~= nil, "paged: hyphen before lowercase ơ joined")
+    check(ht:find("điều khiển", 1, true) ~= nil, "paged: hyphen before lowercase ề joined")
+    check(ht:find("Šašo", 1, true) ~= nil, "paged: latin extended-a lowercase joined")
+    check(ht:find("well-\nKnown", 1, true) ~= nil, "paged: uppercase next line kept apart")
+    check(ht:find("3-\n4", 1, true) ~= nil, "paged: digits kept apart")
+
+    local so_far = Extractor.textReadSoFar(pdoc, ch2, { page = 13 })
+    check(so_far:find("Câu bí ẩn", 1, true) and not so_far:find("Trang 14.", 1, true), "paged: read so far stops at current page")
+    local est = Extractor.bookBytes(pdoc, built)
+    check(est > 5000 and est < 20000, "paged: size estimate (" .. est .. ")")
+
+    -- No TOC: fixed page runs.
+    local fb = Extractor.buildChapters({ paging = {}, document = pdoc, toc = { fillToc = function() end, toc = {} } })
+    eq(#fb, 2, "paged: fallback chunks")
+    eq(fb[2].start_xp, "page:21", "paged: fallback boundary")
+
+    -- Scanned book: supported format, but no text.
+    local scan = { getPageCount = function() return 50 end, getPageText = function() error("no text") end }
+    check(Extractor.isSupported({ paging = {}, document = scan }), "paged: scan format supported")
+    check(not Extractor.hasTextLayer(scan), "paged: scan has no text layer")
+
+    -- main.lua on a PDF.
+    local ReadAlong = dofile(PLUGIN .. "/main.lua")
+    local shown = {}
+    UIManager.show = function(_, w) shown[#shown + 1] = w end
+    local current_page = 13
+    local events = {}
+    local function makeUi(document)
+        return {
+            paging = {}, document = document, toc = pui.toc,
+            menu = { registerToMainMenu = function() end },
+            doc_settings = { readSetting = function() return "pdfbook" end },
+            doc_props = { display_title = "Sách PDF" },
+            link = { addCurrentLocationToStack = function() end },
+            getCurrentPage = function() return current_page end,
+            handleEvent = function(_, ev) events[#events + 1] = ev end,
+        }
+    end
+    settings_data = { base_url = "http://ollama.test/v1", model = "m1", api_key = "", preset = "ollama",
+                      rpm = 60, use_subprocess = false, ask_new_book = true, auto_brief = true,
+                      notify_threads = true, short_gap_h = 8, long_gap_h = 72, language = "tiếng Việt" }
+
+    local scan_plugin = ReadAlong:new(pluginAttrs(makeUi(scan)))
+    scan_plugin:setupBook()
+    eq(scan_plugin.unsupported, "no_text", "paged main: scan flagged")
+    check(scan_plugin:buildMenu()[1].text:find("lớp chữ", 1, true) ~= nil, "paged main: scan menu explains why")
+
+    local plugin = ReadAlong:new(pluginAttrs(makeUi(pdoc)))
+    plugin:setupBook()
+    eq(shown[#shown].kind, "buttondialog", "paged main: asks on a new pdf")
+    responses = {}
+    for i = 1, 4 do
+        responses[i] = chat{ summary = "Tóm tắt " .. i, entities = {},
+            setups = i == 3 and { { text = "Câu bí ẩn là gì?", quote = "Câu bí ẩn nằm ở trang mười ba." } } or {},
+            payoffs = {} }
+    end
+    requests = {}
+    shown[#shown].buttons[1][1].callback()
+    check(plugin.active, "paged main: activated")
+    eq(#plugin.chapters, 4, "paged main: chapters")
+    local pos = plugin:getPosition()
+    eq(pos.idx, 3, "paged main: chapter of page 13")
+    eq(pos.frac, 0.2, "paged main: fraction")
+    eq(plugin:posToPage(pos.pos), 13, "paged main: round trip")
+    runUntil(clock + 600)
+    eq(#requests, 4, "paged main: chapters 1..4 ingested (position + 1)")
+    check(requests[3].messages[2].content:find("Câu bí ẩn nằm ở trang mười ba.", 1, true) ~= nil,
+          "paged main: page text sent")
+    eq(#plugin.threads, 1, "paged main: one thread")
+    eq(plugin:posToPage(plugin.threads[1].setup_pos), 13, "paged main: setup lands on its page")
+    plugin:showPageHits()
+    check(shown[#shown].kind == "infomessage", "paged main: open setup alone gives no page hit")
+    Store.resolveThread("pdfbook", plugin.threads[1].id, 3.21, "Lời giải ở trang 13.")
+    plugin:onChapterIngested()
+    plugin:showPageHits()
+    eq(shown[#shown].kind, "textviewer", "paged main: payoff on this page")
+    shown[#shown].buttons_table[1][1].callback()
+    eq(events[#events].arg, 13, "paged main: jump to the setup page")
+
+    local messages = Resume.build(plugin, "long", 4 * 86400)
+    local prompt = messages[2].content
+    check(prompt:find("Câu bí ẩn nằm ở trang mười ba.", 1, true) ~= nil, "paged main: brief has the current page")
+    check(prompt:find("Trang 14.", 1, true) == nil, "paged main: brief has nothing past the current page")
+    plugin:confirmFullIngest()
+    eq(shown[#shown].kind, "infomessage", "paged main: cost estimate shown")
+    plugin:onCloseDocument()
+    Store.deleteBookData("pdfbook")
 end
 
 print(string.format("%d passed, %d failed", passed, failures))

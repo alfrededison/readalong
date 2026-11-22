@@ -61,11 +61,15 @@ function ReadAlong:info(text, timeout)
     UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
 end
 
-function ReadAlong:toast(text)
-    UIManager:show(Notification:new{ text = text })
+-- A toast is a single line cut off at the screen edge: keep texts under
+-- about 50 characters. timeout is in seconds (KOReader's default is 2).
+function ReadAlong:toast(text, timeout)
+    UIManager:show(Notification:new{ text = text, timeout = timeout })
 end
 
-function ReadAlong:view(title, text, buttons_table)
+-- Not named "view": KOReader sets self.view (the ReaderView), self.ui,
+-- self.dialog and self.document on every plugin instance.
+function ReadAlong:showText(title, text, buttons_table)
     UIManager:show(TextViewer:new{
         title = title,
         text = text,
@@ -103,7 +107,11 @@ function ReadAlong:setupBook()
     if not self.ui or not self.ui.document then return end
     if not self.db_ok then return end
     if not Extractor.isSupported(self.ui) then
-        self.unsupported = true
+        self.unsupported = "format"
+        return
+    end
+    if Extractor.isPaged(self.ui) and not Extractor.hasTextLayer(self.ui.document) then
+        self.unsupported = "no_text"
         return
     end
     local hash
@@ -220,12 +228,7 @@ end
 
 -- Spoiler mode ingests the whole book: tell the user how much that is.
 function ReadAlong:confirmFullIngest()
-    local doc = self.ui.document
-    local first = self.chapters[1]
-    local bytes = 0
-    if first then
-        bytes = #Extractor.textBetween(doc, first.start_xp, Extractor.documentEnd(doc))
-    end
+    local bytes = Extractor.bookBytes(self.ui.document, self.chapters)
     -- Rough: about 3 bytes per token for Vietnamese, 4 for English.
     local tokens = math.floor(bytes / 3)
     local lines = {
@@ -253,9 +256,7 @@ function ReadAlong:chapterPages()
     end
     local cache = { page_count = page_count, starts = {} }
     for i, ch in ipairs(self.chapters) do
-        local page
-        pcall(function() page = doc:getPageFromXPointer(ch.start_xp) end)
-        cache.starts[i] = tonumber(page) or (cache.starts[i - 1] or 1)
+        cache.starts[i] = Extractor.chapterStartPage(doc, ch) or (cache.starts[i - 1] or 1)
     end
     self.page_cache = cache
     return cache
@@ -335,9 +336,9 @@ function ReadAlong:afterPageTurn()
                 if not self.notified[key] then
                     self.notified[key] = true
                     if hit.kind == "recall" then
-                        self:toast(_("Trang này giải đáp một chi tiết đã cài cắm từ trước. Xem: Đọc cùng AI → Trên trang này."))
+                        self:toast(_("Trang này có lời giải đáp: xem Đọc cùng AI"), 4)
                     else
-                        self:toast(_("Trang này có chỗ để ngỏ, đã có lời giải đáp ở phía sau. Xem: Đọc cùng AI → Trên trang này."))
+                        self:toast(_("Chỗ để ngỏ ở trang này đã có lời giải: Đọc cùng AI"), 4)
                     end
                     break -- one toast per page is plenty
                 end
@@ -442,7 +443,7 @@ function ReadAlong:showOpenThreads()
         local t = list[i]
         lines[#lines + 1] = "• " .. t.setup_text .. "  (" .. self:chapterTitle(t.setup_pos) .. ")"
     end
-    self:view(_("Còn bỏ ngỏ"), table.concat(lines, "\n\n"))
+    self:showText(_("Còn bỏ ngỏ"), table.concat(lines, "\n\n"))
 end
 
 function ReadAlong:showResolvedThreads()
@@ -524,7 +525,7 @@ function ReadAlong:showBrief(mode, gap, auto)
                 _("(Còn %d chương trước chưa nạp xong nên phần nhắc lại có thể thiếu.)"), meta.missing)
         end
         Store.saveBrief(self.hash, meta.pos, text)
-        self:view(_("Trước khi đọc tiếp"), text)
+        self:showText(_("Trước khi đọc tiếp"), text)
     end, Settings:get("use_subprocess"))
 end
 
@@ -551,7 +552,7 @@ function ReadAlong:showLastBrief()
         self:info(_("Chưa có bản nhắc lại nào cho sách này."), 3)
         return
     end
-    self:view(os.date("%d/%m/%Y %H:%M", brief.created_at), brief.text)
+    self:showText(os.date("%d/%m/%Y %H:%M", brief.created_at), brief.text)
 end
 
 -- Settings UI ---------------------------------------------------------------
@@ -682,7 +683,7 @@ function ReadAlong:showUsage()
         lines[#lines + 1] = ""
         lines[#lines + 1] = _("Nhập giá token trong Cài đặt để xem chi phí ước tính.")
     end
-    self:view(_("Thống kê sử dụng"), table.concat(lines, "\n"))
+    self:showText(_("Thống kê sử dụng"), table.concat(lines, "\n"))
 end
 
 function ReadAlong:setBookFlags(enabled, spoil)
@@ -833,7 +834,9 @@ end
 function ReadAlong:buildMenu()
     if self.unsupported then
         return { {
-            text = _("Chưa hỗ trợ định dạng này (chỉ sách dàn trang lại được như EPUB)"),
+            text = self.unsupported == "no_text"
+                and _("Sách này không có lớp chữ (bản scan hoặc ảnh) nên AI không đọc được")
+                or _("Chưa hỗ trợ định dạng này"),
             enabled_func = function() return false end,
         } }
     end

@@ -24,10 +24,7 @@ function Resume.build(plugin, mode, gap_seconds)
     end
     if not current then return nil end
 
-    local doc = plugin.ui.document
-    local here
-    pcall(function() here = doc:getXPointer() end)
-    local read_text = Extractor.textBetween(doc, current.start_xp, here)
+    local read_text = Extractor.textReadSoFar(plugin.ui.document, current, position)
     if #read_text > Resume.MAX_READ_BYTES then
         -- Keep the opening and the most recent pages.
         read_text = RaUtil.truncate(read_text, 6000, "\n[…]\n")
