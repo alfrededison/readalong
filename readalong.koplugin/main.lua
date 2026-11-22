@@ -1,0 +1,927 @@
+--[[--
+Đọc cùng AI (ReadAlong): an AI reading companion for KOReader.
+
+You keep reading; the assistant recaps where you left off, reminds you of
+earlier setups when their payoff arrives, and (only if you allow spoilers)
+explains "more on this later" passages right away. Bring your own API key.
+
+All of the plugin's own modules are required here at load time: KOReader only
+has the plugin directory on package.path while the plugin is being loaded.
+
+@module koplugin.ReadAlong
+--]]--
+
+local ButtonDialog = require("ui/widget/buttondialog")
+local ConfirmBox = require("ui/widget/confirmbox")
+local Event = require("ui/event")
+local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
+local MultiInputDialog = require("ui/widget/multiinputdialog")
+local NetworkMgr = require("ui/network/manager")
+local Notification = require("ui/widget/notification")
+local TextViewer = require("ui/widget/textviewer")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local logger = require("logger")
+local util = require("util")
+local _ = require("gettext")
+
+local Async = require("readalong/async")
+local Extractor = require("readalong/extractor")
+local Ingest = require("readalong/ingest")
+local Prompts = require("readalong/prompts")
+local Provider = require("readalong/provider")
+local RaUtil = require("readalong/rautil")
+local Resume = require("readalong/resume")
+local Settings = require("readalong/settings")
+local Store = require("readalong/store")
+local Threads = require("readalong/threads")
+
+local ReadAlong = WidgetContainer:extend{
+    name = "readalong",
+    is_doc_only = true,
+}
+
+function ReadAlong:init()
+    Settings:open()
+    local ok, err = pcall(Store.init)
+    self.db_ok = ok
+    if not ok then
+        logger.err("ReadAlong: cannot open database:", err)
+    end
+    self.alerted = {}
+    self.notified = {}
+    self.after_page_turn = function() self:afterPageTurn() end
+    self.ui.menu:registerToMainMenu(self)
+end
+
+-- Small UI helpers ----------------------------------------------------------
+
+function ReadAlong:info(text, timeout)
+    UIManager:show(InfoMessage:new{ text = text, timeout = timeout })
+end
+
+function ReadAlong:toast(text)
+    UIManager:show(Notification:new{ text = text })
+end
+
+function ReadAlong:view(title, text, buttons_table)
+    UIManager:show(TextViewer:new{
+        title = title,
+        text = text,
+        buttons_table = buttons_table,
+        add_default_buttons = true,
+    })
+end
+
+-- Show an important message at most once per session.
+function ReadAlong:alert(key, text)
+    if self.alerted[key] then return end
+    self.alerted[key] = true
+    self:info(text)
+end
+
+-- Book lifecycle ------------------------------------------------------------
+
+function ReadAlong:onReaderReady()
+    -- Let the book finish opening before we touch the database.
+    UIManager:scheduleIn(1, function() self:setupBook() end)
+end
+
+function ReadAlong:bookTitle()
+    local title
+    pcall(function() title = self.ui.doc_props and self.ui.doc_props.display_title end)
+    if type(title) ~= "string" or title == "" then
+        local _path, filename = util.splitFilePathName(self.ui.document.file or "")
+        title = filename or ""
+    end
+    return title
+end
+
+function ReadAlong:setupBook()
+    self.active = false
+    if not self.ui or not self.ui.document then return end
+    if not self.db_ok then return end
+    if not Extractor.isSupported(self.ui) then
+        self.unsupported = true
+        return
+    end
+    local hash
+    pcall(function() hash = self.ui.doc_settings:readSetting("partial_md5_checksum") end)
+    hash = hash or util.partialMD5(self.ui.document.file)
+    if not hash then return end
+    self.hash = hash
+    self.book = Store.getBook(hash)
+    if not self.book then
+        if Settings:get("ask_new_book") and Settings:isConfigured() then
+            self:askNewBook()
+        end
+        return
+    end
+    if self.book.enabled then
+        self:activate(true)
+    end
+end
+
+function ReadAlong:activate(check_resume)
+    self.chapters = Store.getChapters(self.hash)
+    if #self.chapters == 0 then
+        local ok, chapters = pcall(Extractor.buildChapters, self.ui)
+        if not ok or #chapters == 0 then
+            logger.warn("ReadAlong: cannot build chapter list", chapters)
+            self:info(_("Không đọc được danh sách chương của sách này."))
+            return
+        end
+        Store.replaceChapters(self.hash, chapters)
+        self.chapters = Store.getChapters(self.hash)
+    end
+    self.page_cache = nil
+    self.threads = Store.getThreads(self.hash)
+    self.notified = {}
+    if self.ingest then self.ingest:close() end
+    self.ingest = Ingest:new(self)
+    self.active = true
+    if check_resume then
+        self:maybeBrief(self.book.last_closed_at)
+    end
+    self.ingest:kick(3)
+end
+
+function ReadAlong:deactivate()
+    self.active = false
+    if self.ingest then
+        self.ingest:close()
+        self.ingest = nil
+    end
+    if self.brief_job then
+        self.brief_job.cancel()
+        self.brief_job = nil
+    end
+    UIManager:unschedule(self.after_page_turn)
+end
+
+function ReadAlong:isActive()
+    return self.active == true and self.book ~= nil and self.book.enabled
+        and Settings:isConfigured()
+end
+
+function ReadAlong:saveProgress()
+    if not self.active or not self.book then return end
+    local ok, position = pcall(self.getPosition, self)
+    if not ok then return end
+    local now = os.time()
+    Store.saveProgress(self.hash, position.pos, now)
+    self.book.last_pos = position.pos
+    self.book.last_closed_at = now
+end
+
+function ReadAlong:onCloseDocument()
+    self:saveProgress()
+    self:deactivate()
+end
+
+function ReadAlong:onSuspend()
+    self:saveProgress()
+end
+
+function ReadAlong:onResume()
+    if not self.active or not self.book then return end
+    local since = self.book.last_closed_at
+    UIManager:scheduleIn(2, function()
+        if self.active then
+            self:maybeBrief(since)
+            if self.ingest then self.ingest:kick(3) end
+        end
+    end)
+end
+
+function ReadAlong:askNewBook()
+    local dialog
+    local function choose(enabled, spoil)
+        UIManager:close(dialog)
+        Store.createBook(self.hash, self:bookTitle(), enabled, spoil)
+        self.book = Store.getBook(self.hash)
+        if enabled then
+            self:activate(false)
+            if spoil then self:confirmFullIngest() end
+        end
+    end
+    dialog = ButtonDialog:new{
+        title = _("Đọc cùng AI cho cuốn sách này?\n\nAI sẽ nhắc lại nội dung khi bạn quay lại đọc. Văn bản sách được gửi tới nhà cung cấp AI bạn đã chọn."),
+        title_align = "center",
+        buttons = {
+            { { text = _("Bật, không tiết lộ phần chưa đọc"), callback = function() choose(true, false) end } },
+            { { text = _("Bật, cho phép nói trước nội dung"), callback = function() choose(true, true) end } },
+            { { text = _("Không dùng cho sách này"), callback = function() choose(false, false) end } },
+        },
+    }
+    UIManager:show(dialog)
+end
+
+-- Spoiler mode ingests the whole book: tell the user how much that is.
+function ReadAlong:confirmFullIngest()
+    local doc = self.ui.document
+    local first = self.chapters[1]
+    local bytes = 0
+    if first then
+        bytes = #Extractor.textBetween(doc, first.start_xp, Extractor.documentEnd(doc))
+    end
+    -- Rough: about 3 bytes per token for Vietnamese, 4 for English.
+    local tokens = math.floor(bytes / 3)
+    local lines = {
+        string.format(_("Chế độ nói trước nội dung cần nạp cả cuốn: %d chương, khoảng %s token đầu vào (ước tính thô)."),
+            #self.chapters, tostring(math.floor(tokens / 1000)) .. " nghìn"),
+    }
+    local price_in = tonumber(Settings:get("price_in")) or 0
+    if price_in > 0 then
+        lines[#lines + 1] = string.format(_("Chi phí đầu vào ước tính: %.2f USD."), tokens / 1e6 * price_in)
+    end
+    local rpm = tonumber(Settings:get("rpm")) or 6
+    lines[#lines + 1] = string.format(_("Với %d request mỗi phút, việc nạp chạy nền trong lúc bạn đọc."), rpm)
+    self:info(table.concat(lines, "\n\n"))
+end
+
+-- Position ------------------------------------------------------------------
+
+--[[ Start page of every chapter at the current font size. Recomputed when
+the page count changes (font, margins, orientation…). ]]
+function ReadAlong:chapterPages()
+    local doc = self.ui.document
+    local page_count = doc:getPageCount()
+    if self.page_cache and self.page_cache.page_count == page_count then
+        return self.page_cache
+    end
+    local cache = { page_count = page_count, starts = {} }
+    for i, ch in ipairs(self.chapters) do
+        local page
+        pcall(function() page = doc:getPageFromXPointer(ch.start_xp) end)
+        cache.starts[i] = tonumber(page) or (cache.starts[i - 1] or 1)
+    end
+    self.page_cache = cache
+    return cache
+end
+
+--[[ Returns { idx, frac, pos, page, page_span }.
+pos = idx + frac is the number every anti-spoiler comparison uses.
+page_span is how much of the chapter one page covers. ]]
+function ReadAlong:getPosition()
+    local page = tonumber(self.ui:getCurrentPage()) or 1
+    local cache = self:chapterPages()
+    local n = #self.chapters
+    local i = 1
+    for k = 1, n do
+        if cache.starts[k] <= page then i = k else break end
+    end
+    local start = cache.starts[i] or 1
+    local next_start = cache.starts[i + 1] or (cache.page_count + 1)
+    local len = math.max(1, next_start - start)
+    local frac = RaUtil.clamp((page - start) / len, 0, 0.999)
+    local idx = self.chapters[i] and self.chapters[i].idx or 1
+    return { idx = idx, frac = frac, pos = idx + frac, page = page, page_span = 1 / len }
+end
+
+function ReadAlong:posToPage(pos)
+    local cache = self:chapterPages()
+    local idx = math.floor(pos)
+    local frac = pos - idx
+    for i, ch in ipairs(self.chapters) do
+        if ch.idx == idx then
+            local start = cache.starts[i] or 1
+            local next_start = cache.starts[i + 1] or (cache.page_count + 1)
+            local len = math.max(1, next_start - start)
+            return RaUtil.clamp(start + math.floor(frac * len), 1, cache.page_count)
+        end
+    end
+    return nil
+end
+
+function ReadAlong:chapterTitle(pos)
+    local idx = math.floor(pos)
+    for _, ch in ipairs(self.chapters or {}) do
+        if ch.idx == idx then return ch.title end
+    end
+    return string.format(_("Chương %d"), idx)
+end
+
+function ReadAlong:gotoPos(pos)
+    local page = self:posToPage(pos)
+    if not page then return end
+    pcall(function() self.ui.link:addCurrentLocationToStack() end)
+    self.ui:handleEvent(Event:new("GotoPage", page))
+end
+
+-- Page turns ----------------------------------------------------------------
+
+function ReadAlong:onPageUpdate()
+    if not self.active then return end
+    -- Debounce: do nothing while the reader is flipping quickly.
+    UIManager:unschedule(self.after_page_turn)
+    UIManager:scheduleIn(1.5, self.after_page_turn)
+end
+
+function ReadAlong:pageHits()
+    local position = self:getPosition()
+    return Threads.onPage(self.threads or {}, position.pos,
+        position.pos + position.page_span, self.book.spoil), position
+end
+
+function ReadAlong:afterPageTurn()
+    if not self:isActive() then return end
+    local ok, err = pcall(function()
+        if Settings:get("notify_threads") then
+            local hits = self:pageHits()
+            for __, hit in ipairs(hits) do
+                local key = hit.kind .. hit.thread.id
+                if not self.notified[key] then
+                    self.notified[key] = true
+                    if hit.kind == "recall" then
+                        self:toast(_("Trang này giải đáp một chi tiết đã cài cắm từ trước. Xem: Đọc cùng AI → Trên trang này."))
+                    else
+                        self:toast(_("Trang này có chỗ để ngỏ, đã có lời giải đáp ở phía sau. Xem: Đọc cùng AI → Trên trang này."))
+                    end
+                    break -- one toast per page is plenty
+                end
+            end
+        end
+        if self.ingest then self.ingest:kick(1) end
+    end)
+    if not ok then logger.warn("ReadAlong: afterPageTurn failed", err) end
+end
+
+function ReadAlong:onChapterIngested()
+    if not self.active then return end
+    self.threads = Store.getThreads(self.hash)
+end
+
+-- Threads UI ----------------------------------------------------------------
+
+function ReadAlong:showThread(thread, position)
+    local lines = {}
+    lines[#lines + 1] = _("ĐƯỢC CÀI CẮM") .. " (" .. self:chapterTitle(thread.setup_pos) .. ")"
+    lines[#lines + 1] = thread.setup_text
+    local can_show_payoff = thread.status == "resolved"
+        and (self.book.spoil or thread.payoff_pos < position.pos + position.page_span)
+    if can_show_payoff then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = _("ĐƯỢC GIẢI ĐÁP") .. " (" .. self:chapterTitle(thread.payoff_pos) .. ")"
+        lines[#lines + 1] = thread.payoff_text
+    else
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = _("Chưa được giải đáp ở phần bạn đã đọc.")
+    end
+    local viewer
+    local row = {
+        {
+            text = _("Tới chỗ cài cắm"),
+            callback = function()
+                UIManager:close(viewer)
+                self:gotoPos(thread.setup_pos)
+            end,
+        },
+    }
+    if can_show_payoff then
+        row[#row + 1] = {
+            text = _("Tới chỗ giải đáp"),
+            callback = function()
+                UIManager:close(viewer)
+                self:gotoPos(thread.payoff_pos)
+            end,
+        }
+    end
+    viewer = TextViewer:new{
+        title = _("Cài cắm và giải đáp"),
+        text = table.concat(lines, "\n"),
+        buttons_table = { row },
+        add_default_buttons = true,
+    }
+    UIManager:show(viewer)
+end
+
+function ReadAlong:pickThread(title, list, position)
+    if #list == 1 then
+        self:showThread(list[1], position)
+        return
+    end
+    local dialog
+    local buttons = {}
+    for i, t in ipairs(list) do
+        if i > 12 then break end
+        buttons[#buttons + 1] = { {
+            text = RaUtil.truncate(t.setup_text, 90),
+            align = "left",
+            callback = function()
+                UIManager:close(dialog)
+                self:showThread(t, position)
+            end,
+        } }
+    end
+    dialog = ButtonDialog:new{ title = title, title_align = "center", buttons = buttons }
+    UIManager:show(dialog)
+end
+
+function ReadAlong:showPageHits()
+    local hits, position = self:pageHits()
+    if #hits == 0 then
+        self:info(_("Trang này không có chi tiết cài cắm hay giải đáp nào được ghi nhận."), 3)
+        return
+    end
+    local list = {}
+    for _, hit in ipairs(hits) do list[#list + 1] = hit.thread end
+    self:pickThread(_("Trên trang này"), list, position)
+end
+
+function ReadAlong:showOpenThreads()
+    local position = self:getPosition()
+    local list = Threads.openAt(self.threads or {}, position.pos + position.page_span)
+    if #list == 0 then
+        self:info(_("Chưa ghi nhận câu hỏi nào còn bỏ ngỏ ở phần bạn đã đọc."), 3)
+        return
+    end
+    local lines = {}
+    for i = #list, 1, -1 do
+        local t = list[i]
+        lines[#lines + 1] = "• " .. t.setup_text .. "  (" .. self:chapterTitle(t.setup_pos) .. ")"
+    end
+    self:view(_("Còn bỏ ngỏ"), table.concat(lines, "\n\n"))
+end
+
+function ReadAlong:showResolvedThreads()
+    local position = self:getPosition()
+    local list = Threads.resolvedBefore(self.threads or {}, position.pos + position.page_span)
+    if #list == 0 then
+        self:info(_("Chưa có chi tiết nào được giải đáp ở phần bạn đã đọc."), 3)
+        return
+    end
+    self:pickThread(_("Đã được giải đáp"), list, position)
+end
+
+-- Briefs --------------------------------------------------------------------
+
+function ReadAlong:maybeBrief(last_time)
+    if not Settings:get("auto_brief") or not self:isActive() then return end
+    if not last_time or last_time == 0 then return end
+    local gap = os.time() - last_time
+    local short_gap = (tonumber(Settings:get("short_gap_h")) or 8) * 3600
+    local long_gap = (tonumber(Settings:get("long_gap_h")) or 72) * 3600
+    if gap < short_gap then return end
+    self:showBrief(gap >= long_gap and "long" or "short", gap, true)
+end
+
+function ReadAlong:showBrief(mode, gap, auto)
+    if self.brief_job then return end
+    if not self:isActive() then
+        if not auto then self:info(_("Hãy bật Đọc cùng AI cho sách này và thiết lập nhà cung cấp trước.")) end
+        return
+    end
+    if not NetworkMgr:isConnected() then
+        if auto then
+            self:toast(_("Chưa có mạng nên bỏ qua bản nhắc lại."))
+        else
+            self:info(_("Cần kết nối mạng để tạo bản nhắc lại."))
+        end
+        return
+    end
+    local ok, messages, meta = pcall(Resume.build, self, mode, gap)
+    if not ok then
+        logger.warn("ReadAlong: cannot build brief", messages)
+        return
+    end
+    if not messages then
+        if not auto then self:info(_("Chưa đọc đủ để có gì nhắc lại."), 3) end
+        return
+    end
+    local req = Provider.buildRequest(Settings, messages)
+    local finished = false
+    local wait
+    wait = InfoMessage:new{
+        text = _("Đang chuẩn bị bản nhắc lại…\n(chạm để bỏ qua)"),
+        dismiss_callback = function()
+            if finished then return end
+            finished = true
+            if self.brief_job then
+                self.brief_job.cancel()
+                self.brief_job = nil
+            end
+        end,
+    }
+    UIManager:show(wait)
+    self.brief_job = Async.run(function()
+        return Provider.perform(req)
+    end, function(raw)
+        self.brief_job = nil
+        if finished then return end
+        finished = true
+        UIManager:close(wait)
+        local res = Provider.parse(raw)
+        if not res.ok then
+            self:info(_("Không tạo được bản nhắc lại.") .. "\n\n" .. self:describeError(res))
+            return
+        end
+        Store.addUsage(Settings:get("model"), res.usage.input, res.usage.output)
+        local text = RaUtil.trim(res.text)
+        if meta.missing > 0 then
+            text = text .. "\n\n" .. string.format(
+                _("(Còn %d chương trước chưa nạp xong nên phần nhắc lại có thể thiếu.)"), meta.missing)
+        end
+        Store.saveBrief(self.hash, meta.pos, text)
+        self:view(_("Trước khi đọc tiếp"), text)
+    end, Settings:get("use_subprocess"))
+end
+
+function ReadAlong:describeError(res)
+    local kinds = {
+        network = _("Lỗi mạng."),
+        auth = _("API key bị từ chối hoặc hết hạn mức."),
+        rate = _("Nhà cung cấp đang giới hạn tốc độ, thử lại sau."),
+        transient = _("Máy chủ của nhà cung cấp đang lỗi, thử lại sau."),
+        bad_request = _("Yêu cầu bị từ chối (kiểm tra tên model và địa chỉ)."),
+        bad_response = _("Phản hồi không đọc được."),
+    }
+    local text = kinds[res.kind] or _("Lỗi không rõ.")
+    if res.code then text = text .. " (HTTP " .. tostring(res.code) .. ")" end
+    if res.message and res.message ~= "" then
+        text = text .. "\n" .. RaUtil.truncate(res.message, 300)
+    end
+    return text
+end
+
+function ReadAlong:showLastBrief()
+    local brief = Store.getLastBrief(self.hash)
+    if not brief then
+        self:info(_("Chưa có bản nhắc lại nào cho sách này."), 3)
+        return
+    end
+    self:view(os.date("%d/%m/%Y %H:%M", brief.created_at), brief.text)
+end
+
+-- Settings UI ---------------------------------------------------------------
+
+function ReadAlong:testConnection()
+    if not Settings:isConfigured() then
+        self:info(_("Cần nhập đủ địa chỉ, model và API key trước."))
+        return
+    end
+    local req = Provider.buildRequest(Settings, Prompts.ping())
+    local finished = false
+    local job
+    local wait
+    wait = InfoMessage:new{
+        text = _("Đang thử kết nối…"),
+        dismiss_callback = function()
+            if finished then return end
+            finished = true
+            if job then job.cancel() end
+        end,
+    }
+    UIManager:show(wait)
+    job = Async.run(function()
+        return Provider.perform(req)
+    end, function(raw)
+        if finished then return end
+        finished = true
+        UIManager:close(wait)
+        local res = Provider.parse(raw)
+        if res.ok then
+            self:info(_("Kết nối tốt. Model trả lời: ") .. RaUtil.truncate(RaUtil.trim(res.text), 80))
+        else
+            self:info(_("Kết nối thất bại.") .. "\n\n" .. self:describeError(res))
+        end
+    end, Settings:get("use_subprocess"))
+end
+
+function ReadAlong:editProvider(touchmenu_instance)
+    local dialog
+    dialog = MultiInputDialog:new{
+        title = _("Nhà cung cấp AI"),
+        fields = {
+            { description = _("Địa chỉ API (OpenAI-compatible)"), text = Settings:get("base_url"),
+              hint = "https://…/v1" },
+            { description = _("Model"), text = Settings:get("model"), hint = "tên model" },
+            { description = _("API key (lưu dạng văn bản thường trên máy)"), text = Settings:get("api_key"),
+              hint = "sk-…" },
+        },
+        buttons = { {
+            { text = _("Hủy"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Lưu"), is_enter_default = true, callback = function()
+                local fields = dialog:getFields()
+                Settings:set("base_url", RaUtil.trim(fields[1]))
+                Settings:set("model", RaUtil.trim(fields[2]))
+                Settings:set("api_key", RaUtil.trim(fields[3]))
+                -- Give JSON mode another chance with the new provider.
+                Settings:set("json_mode", true)
+                UIManager:close(dialog)
+                if self.ingest then self.ingest:resume() end
+                if touchmenu_instance then touchmenu_instance:updateItems() end
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function ReadAlong:editNumber(title, key, touchmenu_instance, min, max)
+    local dialog
+    dialog = InputDialog:new{
+        title = title,
+        input = tostring(Settings:get(key)),
+        input_type = "number",
+        buttons = { {
+            { text = _("Hủy"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Lưu"), is_enter_default = true, callback = function()
+                local value = tonumber(dialog:getInputText())
+                if value then
+                    Settings:set(key, RaUtil.clamp(value, min, max))
+                end
+                UIManager:close(dialog)
+                if touchmenu_instance then touchmenu_instance:updateItems() end
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function ReadAlong:editText(title, key, touchmenu_instance)
+    local dialog
+    dialog = InputDialog:new{
+        title = title,
+        input = tostring(Settings:get(key)),
+        buttons = { {
+            { text = _("Hủy"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Lưu"), is_enter_default = true, callback = function()
+                local value = RaUtil.trim(dialog:getInputText())
+                if value ~= "" then Settings:set(key, value) end
+                UIManager:close(dialog)
+                if touchmenu_instance then touchmenu_instance:updateItems() end
+            end },
+        } },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function ReadAlong:showUsage()
+    local months = Store.usageByMonth()
+    if #months == 0 then
+        self:info(_("Chưa có lượt gọi AI nào."), 3)
+        return
+    end
+    local price_in = tonumber(Settings:get("price_in")) or 0
+    local price_out = tonumber(Settings:get("price_out")) or 0
+    local lines = {}
+    for __, m in ipairs(months) do
+        local line = string.format(_("%s: %d lượt gọi, %d token vào, %d token ra"),
+            m.month, m.requests, m.tokens_in, m.tokens_out)
+        if price_in > 0 or price_out > 0 then
+            line = line .. string.format(_(", khoảng %.2f USD"),
+                m.tokens_in / 1e6 * price_in + m.tokens_out / 1e6 * price_out)
+        end
+        lines[#lines + 1] = line
+    end
+    if price_in == 0 and price_out == 0 then
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = _("Nhập giá token trong Cài đặt để xem chi phí ước tính.")
+    end
+    self:view(_("Thống kê sử dụng"), table.concat(lines, "\n"))
+end
+
+function ReadAlong:setBookFlags(enabled, spoil)
+    if not self.hash then return end
+    if not self.book then
+        Store.createBook(self.hash, self:bookTitle(), enabled, spoil)
+    else
+        Store.setBookFlags(self.hash, enabled, spoil)
+    end
+    self.book = Store.getBook(self.hash)
+    if enabled and not self.active then
+        self:activate(false)
+    elseif not enabled and self.active then
+        self:saveProgress()
+        self:deactivate()
+    elseif self.ingest then
+        self.ingest:kick(1)
+    end
+end
+
+function ReadAlong:ingestDialog()
+    local dialog
+    local paused = self.ingest and self.ingest.stopped
+    dialog = ButtonDialog:new{
+        title = self.ingest and self.ingest:statusText() or "",
+        title_align = "center",
+        buttons = {
+            { { text = paused and _("Tiếp tục nạp") or _("Tạm dừng nạp"), callback = function()
+                UIManager:close(dialog)
+                if not self.ingest then return end
+                if paused then self.ingest:resume() else self.ingest:pause() end
+            end } },
+            { { text = _("Nạp lại các chương bị lỗi"), callback = function()
+                UIManager:close(dialog)
+                Store.resetFailed(self.hash)
+                if self.ingest then self.ingest:resume() end
+            end } },
+            { { text = _("Xóa dữ liệu AI của sách này"), callback = function()
+                UIManager:close(dialog)
+                UIManager:show(ConfirmBox:new{
+                    text = _("Xóa tóm tắt, nhân vật và các chi tiết cài cắm đã lưu cho sách này?"),
+                    ok_text = _("Xóa"),
+                    ok_callback = function()
+                        self:deactivate()
+                        Store.deleteBookData(self.hash)
+                        self.book = nil
+                        self.chapters = nil
+                        self.threads = nil
+                    end,
+                })
+            end } },
+        },
+    }
+    UIManager:show(dialog)
+end
+
+-- Menu ----------------------------------------------------------------------
+
+function ReadAlong:settingsMenu()
+    local presets = {}
+    for _, p in ipairs(Settings.PRESETS) do
+        presets[#presets + 1] = {
+            text = p.name,
+            radio = true,
+            checked_func = function() return Settings:get("preset") == p.id end,
+            callback = function(touchmenu_instance)
+                Settings:applyPreset(p.id)
+                Settings:set("json_mode", true)
+                if p.note then self:info(p.note) end
+                if touchmenu_instance then touchmenu_instance:updateItems() end
+            end,
+        }
+    end
+    local function toggle(text, key)
+        return {
+            text = text,
+            checked_func = function() return Settings:get(key) == true end,
+            callback = function() Settings:set(key, not Settings:get(key)) end,
+        }
+    end
+    return {
+        { text = _("Chọn nhà cung cấp"), sub_item_table = presets },
+        {
+            text_func = function()
+                local model = Settings:get("model")
+                return _("Địa chỉ, model, API key") .. (model ~= "" and (": " .. model) or "")
+            end,
+            keep_menu_open = true,
+            callback = function(touchmenu_instance) self:editProvider(touchmenu_instance) end,
+        },
+        {
+            text = _("Thử kết nối"),
+            keep_menu_open = true,
+            callback = function() self:testConnection() end,
+            separator = true,
+        },
+        {
+            text_func = function()
+                return string.format(_("Số request mỗi phút: %s"), tostring(Settings:get("rpm")))
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:editNumber(_("Số request tối đa mỗi phút"), "rpm", tm, 1, 60) end,
+        },
+        {
+            text_func = function()
+                return string.format(_("Nhắc lại ngắn sau: %s giờ nghỉ"), tostring(Settings:get("short_gap_h")))
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:editNumber(_("Số giờ nghỉ để nhắc lại chương đang đọc"), "short_gap_h", tm, 0, 720) end,
+        },
+        {
+            text_func = function()
+                return string.format(_("Nhắc lại đầy đủ sau: %s giờ nghỉ"), tostring(Settings:get("long_gap_h")))
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:editNumber(_("Số giờ nghỉ để nhắc lại cả các chương trước"), "long_gap_h", tm, 0, 8760) end,
+        },
+        {
+            text_func = function()
+                return _("Ngôn ngữ trả lời: ") .. tostring(Settings:get("language"))
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:editText(_("AI trả lời bằng ngôn ngữ nào?"), "language", tm) end,
+        },
+        {
+            text_func = function()
+                return string.format(_("Giá token vào/ra: %s / %s USD mỗi triệu"),
+                    tostring(Settings:get("price_in")), tostring(Settings:get("price_out")))
+            end,
+            keep_menu_open = true,
+            callback = function(tm)
+                self:editNumber(_("Giá token đầu vào (USD mỗi triệu token)"), "price_in", tm, 0, 1000)
+            end,
+            hold_callback = function(tm)
+                self:editNumber(_("Giá token đầu ra (USD mỗi triệu token)"), "price_out", tm, 0, 1000)
+            end,
+            help_text = _("Chạm để sửa giá đầu vào, giữ để sửa giá đầu ra."),
+            separator = true,
+        },
+        toggle(_("Tự nhắc lại khi quay lại đọc"), "auto_brief"),
+        toggle(_("Báo khi trang có cài cắm hoặc giải đáp"), "notify_threads"),
+        toggle(_("Hỏi khi mở sách mới"), "ask_new_book"),
+        toggle(_("Yêu cầu model trả JSON (response_format)"), "json_mode"),
+        toggle(_("Gọi mạng trong tiến trình con (không đơ màn hình)"), "use_subprocess"),
+    }
+end
+
+function ReadAlong:buildMenu()
+    if self.unsupported then
+        return { {
+            text = _("Chưa hỗ trợ định dạng này (chỉ sách dàn trang lại được như EPUB)"),
+            enabled_func = function() return false end,
+        } }
+    end
+    if not self.db_ok then
+        return { {
+            text = _("Không mở được cơ sở dữ liệu của plugin"),
+            enabled_func = function() return false end,
+        } }
+    end
+    local function active() return self:isActive() end
+    return {
+        {
+            text = _("Nhắc lại đến chỗ đang đọc"),
+            enabled_func = active,
+            callback = function() self:showBrief("long", nil, false) end,
+        },
+        {
+            text = _("Xem lại bản nhắc lại gần nhất"),
+            enabled_func = function() return self.hash ~= nil and self.book ~= nil end,
+            callback = function() self:showLastBrief() end,
+        },
+        {
+            text = _("Trên trang này"),
+            enabled_func = active,
+            callback = function() self:showPageHits() end,
+        },
+        {
+            text = _("Còn bỏ ngỏ"),
+            enabled_func = active,
+            callback = function() self:showOpenThreads() end,
+        },
+        {
+            text = _("Đã được giải đáp"),
+            enabled_func = active,
+            callback = function() self:showResolvedThreads() end,
+            separator = true,
+        },
+        {
+            text = _("Dùng cho sách này"),
+            enabled_func = function() return self.hash ~= nil end,
+            checked_func = function() return self.book ~= nil and self.book.enabled end,
+            callback = function()
+                local enabled = not (self.book and self.book.enabled)
+                if enabled and not Settings:isConfigured() then
+                    self:info(_("Hãy thiết lập nhà cung cấp AI trong Cài đặt trước."))
+                    return
+                end
+                self:setBookFlags(enabled, self.book and self.book.spoil or false)
+            end,
+        },
+        {
+            text = _("Cho phép nói trước nội dung chưa đọc"),
+            enabled_func = function() return self.book ~= nil and self.book.enabled end,
+            checked_func = function() return self.book ~= nil and self.book.spoil end,
+            callback = function()
+                local spoil = not self.book.spoil
+                self:setBookFlags(true, spoil)
+                if spoil and self.active then self:confirmFullIngest() end
+            end,
+        },
+        {
+            text_func = function()
+                if self.active and self.ingest then return self.ingest:statusText() end
+                return _("Trạng thái nạp sách")
+            end,
+            enabled_func = function() return self.active == true end,
+            keep_menu_open = true,
+            callback = function() self:ingestDialog() end,
+            separator = true,
+        },
+        {
+            text = _("Cài đặt"),
+            sub_item_table_func = function() return self:settingsMenu() end,
+        },
+        {
+            text = _("Thống kê sử dụng"),
+            keep_menu_open = true,
+            callback = function() self:showUsage() end,
+        },
+    }
+end
+
+function ReadAlong:addToMainMenu(menu_items)
+    menu_items.readalong = {
+        text = _("Đọc cùng AI"),
+        sorting_hint = "tools",
+        sub_item_table_func = function() return self:buildMenu() end,
+    }
+end
+
+return ReadAlong

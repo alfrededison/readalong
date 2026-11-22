@@ -1,0 +1,361 @@
+--[[
+Chapter ingest queue for the open book.
+
+Chapters are processed strictly in reading order, one request at a time,
+because each chapter's prompt carries the still-open setups of the chapters
+before it. With spoilers off only chapters up to the reader's position (plus
+one ahead) are ingested, so unread text never leaves the device.
+]]
+local Async = require("readalong/async")
+local Extractor = require("readalong/extractor")
+local JsonUtil = require("readalong/jsonutil")
+local NetworkMgr = require("ui/network/manager")
+local Prompts = require("readalong/prompts")
+local Provider = require("readalong/provider")
+local RaUtil = require("readalong/rautil")
+local Settings = require("readalong/settings")
+local Store = require("readalong/store")
+local UIManager = require("ui/uimanager")
+local logger = require("logger")
+
+local Ingest = {}
+Ingest.__index = Ingest
+
+Ingest.MAX_ATTEMPTS = 3
+Ingest.MAX_OPEN_THREADS = 40
+Ingest.MAX_ENTITIES = 12
+Ingest.MAX_SETUPS = 5
+
+function Ingest:new(plugin)
+    local o = setmetatable({}, self)
+    o.plugin = plugin
+    o.state = "idle"     -- idle | running | waiting | offline | quota | auth_error
+    o.rate_hits = 0
+    o.last_request = 0
+    o.tick_fn = function() o:tick() end
+    return o
+end
+
+function Ingest:schedule(delay)
+    if self.closed then return end
+    if self.timer_set then UIManager:unschedule(self.tick_fn) end
+    self.timer_set = true
+    UIManager:scheduleIn(math.max(0, delay or 0), self.tick_fn)
+end
+
+-- Ask the queue to make progress. Cheap to call on every page turn.
+function Ingest:kick(delay)
+    if self.closed or self.job or self.stopped or self.timer_set then return end
+    self:schedule(delay or 0)
+end
+
+function Ingest:resume()
+    self.stopped = false
+    self.paused_until = nil
+    self.rate_hits = 0
+    self.state = "idle"
+    self:schedule(0)
+end
+
+function Ingest:pause()
+    self.stopped = true
+    self.state = "idle"
+    if self.timer_set then
+        UIManager:unschedule(self.tick_fn)
+        self.timer_set = false
+    end
+end
+
+function Ingest:close()
+    self.closed = true
+    if self.timer_set then
+        UIManager:unschedule(self.tick_fn)
+        self.timer_set = false
+    end
+    if self.job then
+        self.job.cancel()
+        self.job = nil
+    end
+end
+
+function Ingest:targetIdx()
+    if self.plugin.book.spoil then return math.huge end
+    return self.plugin:getPosition().idx + 1
+end
+
+function Ingest:nextChapter()
+    local target = self:targetIdx()
+    for _, ch in ipairs(Store.getChapters(self.plugin.book.hash)) do
+        if ch.idx > target then return nil end
+        if ch.status == "pending" then return ch end
+    end
+    return nil
+end
+
+function Ingest:interval()
+    local rpm = tonumber(Settings:get("rpm")) or 6
+    if rpm < 1 then rpm = 1 end
+    return 60 / rpm
+end
+
+function Ingest:tick()
+    self.timer_set = false
+    if self.closed or self.job or self.stopped then return end
+    if not self.plugin:isActive() then return end
+    local now = os.time()
+    if self.paused_until then
+        if now < self.paused_until then
+            self:schedule(self.paused_until - now)
+            return
+        end
+        self.paused_until = nil
+    end
+    local wait = self.last_request + self:interval() - now
+    if wait > 0 then
+        self.state = "waiting"
+        self:schedule(wait)
+        return
+    end
+    if not self.work then
+        local ch = self:nextChapter()
+        if not ch then
+            self.state = "idle"
+            return
+        end
+        if not NetworkMgr:isConnected() then
+            -- No timer here: the next page turn kicks the queue again.
+            self.state = "offline"
+            return
+        end
+        if not self:prepare(ch) then
+            self:schedule(0)
+            return
+        end
+    elseif not NetworkMgr:isConnected() then
+        self.state = "offline"
+        return
+    end
+    self:runPart()
+end
+
+-- Extract the chapter and set up the work item. Returns false when the
+-- chapter needed no request (too short) and was closed right away.
+function Ingest:prepare(ch)
+    local text = Extractor.chapterText(self.plugin.ui.document, ch)
+    if #RaUtil.trim(text) < Extractor.MIN_CHAPTER_BYTES then
+        Store.saveChapterResult(self.plugin.book.hash, ch.idx, "done", "")
+        self.plugin:onChapterIngested(ch.idx)
+        return false
+    end
+    local max_bytes = tonumber(Settings:get("max_chapter_bytes")) or 60000
+    self.work = {
+        ch = ch,
+        text = text,
+        parts = Extractor.splitText(text, max_bytes),
+        part_i = 1,
+        summaries = {},
+        strict = false,
+    }
+    return true
+end
+
+function Ingest:openThreads()
+    local open = {}
+    for _, t in ipairs(Store.getThreads(self.plugin.book.hash)) do
+        if t.status == "open" then open[#open + 1] = t end
+    end
+    -- Keep the most recent ones when there are too many.
+    while #open > Ingest.MAX_OPEN_THREADS do table.remove(open, 1) end
+    return open
+end
+
+function Ingest:previousSummaries(idx)
+    local prev = {}
+    for _, ch in ipairs(Store.getChapters(self.plugin.book.hash)) do
+        if ch.idx < idx and ch.status == "done" and ch.summary ~= "" then
+            prev[#prev + 1] = { title = ch.title, summary = ch.summary }
+        end
+    end
+    while #prev > 3 do table.remove(prev, 1) end
+    return prev
+end
+
+function Ingest:runPart()
+    local w = self.work
+    w.open_threads = self:openThreads()
+    local messages = Prompts.chapter{
+        title = w.ch.title,
+        text = w.parts[w.part_i],
+        part_i = w.part_i,
+        part_n = #w.parts,
+        open_threads = w.open_threads,
+        previous = self:previousSummaries(w.ch.idx),
+        language = Settings:get("language"),
+        strict = w.strict,
+    }
+    local req = Provider.buildRequest(Settings, messages, { json = true })
+    w.used_json_mode = req.used_json_mode
+    self.last_request = os.time()
+    self.state = "running"
+    self.job = Async.run(function()
+        return Provider.perform(req)
+    end, function(raw)
+        self.job = nil
+        if self.closed then return end
+        self:onResult(Provider.parse(raw))
+    end, Settings:get("use_subprocess"))
+end
+
+function Ingest:onResult(res)
+    local w = self.work
+    if not w then return end
+    if not res.ok then
+        self:onError(res)
+        return
+    end
+    self.rate_hits = 0
+    Store.addUsage(Settings:get("model"), res.usage.input, res.usage.output)
+    local data = JsonUtil.extract(res.text)
+    if not data or type(data.summary) ~= "string" then
+        if not w.strict then
+            -- One more try with a firmer instruction.
+            w.strict = true
+            self.state = "waiting"
+            self:schedule(self:interval())
+            return
+        end
+        -- Still not JSON: keep the prose as the summary, skip the rest.
+        data = { summary = RaUtil.truncate(RaUtil.trim(res.text), 3000) }
+    end
+    w.strict = false
+    self:applyPart(data)
+    w.part_i = w.part_i + 1
+    if w.part_i <= #w.parts then
+        self.state = "waiting"
+        self:schedule(self:interval())
+        return
+    end
+    Store.saveChapterResult(self.plugin.book.hash, w.ch.idx, "done",
+        table.concat(w.summaries, "\n\n"))
+    self.work = nil
+    self.state = "idle"
+    self.plugin:onChapterIngested(w.ch.idx)
+    self:schedule(0)
+end
+
+function Ingest:applyPart(data)
+    local w = self.work
+    local hash = self.plugin.book.hash
+    local idx = w.ch.idx
+    w.summaries[#w.summaries + 1] = RaUtil.trim(data.summary)
+
+    if type(data.entities) == "table" then
+        for i, e in ipairs(data.entities) do
+            if i > Ingest.MAX_ENTITIES then break end
+            if type(e) == "table" and type(e.name) == "string" and RaUtil.trim(e.name) ~= ""
+                and type(e.note) == "string" then
+                Store.addEntityNote(hash, RaUtil.truncate(RaUtil.trim(e.name), 80, ""),
+                    type(e.kind) == "string" and e.kind or "", idx,
+                    RaUtil.truncate(RaUtil.trim(e.note), 300))
+            end
+        end
+    end
+
+    -- Payoffs first, so a setup created by this same part cannot be closed
+    -- by a hallucinated id.
+    if type(data.payoffs) == "table" then
+        local known = {}
+        for _, t in ipairs(w.open_threads or {}) do known[t.id] = true end
+        for _, p in ipairs(data.payoffs) do
+            local id = type(p) == "table" and tonumber(p.thread_id)
+            if id and known[id] and type(p.text) == "string" and RaUtil.trim(p.text) ~= "" then
+                -- Quote not found: anchor to the chapter start rather than drop it.
+                local frac = Extractor.locate(w.text, p.quote) or 0
+                Store.resolveThread(hash, id, idx + frac, RaUtil.truncate(RaUtil.trim(p.text), 600))
+                known[id] = nil
+            end
+        end
+    end
+
+    if type(data.setups) == "table" then
+        for i, s in ipairs(data.setups) do
+            if i > Ingest.MAX_SETUPS then break end
+            if type(s) == "table" and type(s.text) == "string" and RaUtil.trim(s.text) ~= "" then
+                local frac = Extractor.locate(w.text, s.quote) or 0
+                Store.addThread(hash, idx + frac, RaUtil.truncate(RaUtil.trim(s.text), 400))
+            end
+        end
+    end
+end
+
+function Ingest:onError(res)
+    local w = self.work
+    local hash = self.plugin.book.hash
+    logger.warn("ReadAlong ingest error:", res.kind, res.code, res.message)
+    if res.kind == "auth" then
+        self.stopped = true
+        self.state = "auth_error"
+        self.plugin:alert("auth", "API key bị từ chối hoặc hết hạn mức. Kiểm tra lại trong Cài đặt nhà cung cấp.\n\n"
+            .. (res.message or ""))
+        return
+    end
+    if res.kind == "network" then
+        self.state = "offline"
+        self.paused_until = os.time() + 300
+        self:schedule(300)
+        return
+    end
+    if res.kind == "rate" or res.kind == "transient" then
+        self.rate_hits = self.rate_hits + 1
+        local delay = res.retry_after or math.min(900, 30 * 2 ^ (self.rate_hits - 1))
+        if self.rate_hits >= 6 then
+            -- Most likely a daily quota: stop hammering, try again in an hour.
+            delay = 3600
+        end
+        self.state = "quota"
+        self.paused_until = os.time() + delay
+        self:schedule(delay)
+        return
+    end
+    -- bad_request / bad_response
+    if res.kind == "bad_request" and w.used_json_mode and not self.tried_without_json then
+        -- Some servers reject response_format: turn it off and retry once.
+        self.tried_without_json = true
+        Settings:set("json_mode", false)
+        self.state = "waiting"
+        self:schedule(self:interval())
+        return
+    end
+    local attempts = Store.bumpAttempts(hash, w.ch.idx)
+    if attempts >= Ingest.MAX_ATTEMPTS then
+        Store.saveChapterResult(hash, w.ch.idx, "failed", "")
+        self.work = nil
+        self.plugin:onChapterIngested(w.ch.idx)
+    end
+    self.state = "waiting"
+    self:schedule(math.max(self:interval(), 30))
+end
+
+function Ingest:statusText()
+    local c = Store.chapterCounts(self.plugin.book.hash)
+    local line = string.format("Đã nạp %d/%d chương", c.done, c.total)
+    if c.failed > 0 then line = line .. string.format(", %d lỗi", c.failed) end
+    local extra = {
+        running = "đang nạp…",
+        waiting = "đang chờ lượt gửi kế tiếp",
+        offline = "chưa có mạng",
+        quota = "bị giới hạn tốc độ, sẽ thử lại sau",
+        auth_error = "API key bị từ chối",
+    }
+    if self.stopped and self.state ~= "auth_error" then
+        line = line .. " (đang tạm dừng)"
+    elseif extra[self.state] then
+        line = line .. " (" .. extra[self.state] .. ")"
+    end
+    if self.paused_until and self.paused_until > os.time() then
+        line = line .. ", thử lại sau " .. RaUtil.formatDuration(self.paused_until - os.time())
+    end
+    return line
+end
+
+return Ingest
