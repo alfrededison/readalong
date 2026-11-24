@@ -14,7 +14,7 @@ local Store = {}
 
 Store.path = DataStorage:getSettingsDir() .. "/readalong.sqlite3"
 
-local SCHEMA_VERSION = 1
+local SCHEMA_VERSION = 2
 local SCHEMA = [[
     CREATE TABLE IF NOT EXISTS books (
         hash            TEXT PRIMARY KEY,
@@ -33,6 +33,7 @@ local SCHEMA = [[
         status    TEXT NOT NULL DEFAULT 'pending',
         summary   TEXT NOT NULL DEFAULT '',
         attempts  INTEGER NOT NULL DEFAULT 0,
+        partial   TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (book, idx)
     );
     CREATE TABLE IF NOT EXISTS entities (
@@ -105,6 +106,14 @@ function Store.init()
         conn:exec("PRAGMA journal_mode=TRUNCATE;")
     end
     conn:exec(SCHEMA)
+    -- v1 databases lack chapters.partial; CREATE IF NOT EXISTS won't add it.
+    local has_partial = false
+    for _, col in ipairs(rows(conn, "PRAGMA table_info(chapters)")) do
+        if col[2] == "partial" then has_partial = true end
+    end
+    if not has_partial then
+        conn:exec("ALTER TABLE chapters ADD COLUMN partial TEXT NOT NULL DEFAULT '';")
+    end
     conn:exec(string.format("PRAGMA user_version=%d;", SCHEMA_VERSION))
     conn:close()
 end
@@ -190,9 +199,31 @@ end
 
 function Store.saveChapterResult(hash, idx, status, summary)
     local conn = open()
-    run(conn, "UPDATE chapters SET status = ?, summary = ? WHERE book = ? AND idx = ?",
-        status, summary or "", hash, idx)
+    -- Keep part progress unless the chapter is done: a failed chapter retried
+    -- later should resume, not re-send (and re-apply) its finished parts.
+    run(conn, [[UPDATE chapters SET status = ?, summary = ?,
+                partial = CASE WHEN ? = 'done' THEN '' ELSE partial END
+                WHERE book = ? AND idx = ?]], status, summary or "", status, hash, idx)
     conn:close()
+end
+
+--[[ Progress of a chapter sent in several parts, so a restart resumes after
+the last finished part instead of paying for it again. state is a table
+{ done, parts, bytes, max_bytes, summaries }, or nil to clear it. ]]
+function Store.savePartial(hash, idx, state)
+    local conn = open()
+    run(conn, "UPDATE chapters SET partial = ? WHERE book = ? AND idx = ?",
+        state and JsonUtil.encode(state) or "", hash, idx)
+    conn:close()
+end
+
+function Store.getPartial(hash, idx)
+    local conn = open()
+    local r = rows(conn, "SELECT partial FROM chapters WHERE book = ? AND idx = ?", hash, idx)[1]
+    conn:close()
+    local state = r and r[1] ~= "" and JsonUtil.decode(r[1])
+    if type(state) ~= "table" then return nil end
+    return state
 end
 
 function Store.bumpAttempts(hash, idx)

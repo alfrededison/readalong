@@ -148,15 +148,26 @@ function Ingest:prepare(ch)
         return false
     end
     local max_bytes = tonumber(Settings:get("max_chapter_bytes")) or 60000
+    local parts = Extractor.splitText(text, max_bytes)
     self.work = {
         ch = ch,
         text = text,
         offsets = offsets,
-        parts = Extractor.splitText(text, max_bytes),
+        parts = parts,
+        max_bytes = max_bytes,
         part_i = 1,
         summaries = {},
         strict = false,
     }
+    -- Pick up after the parts a previous session already paid for, as long
+    -- as the chapter is still split the same way.
+    local saved = Store.getPartial(self.plugin.book.hash, ch.idx)
+    if saved and saved.parts == #parts and saved.bytes == #text and saved.max_bytes == max_bytes
+        and type(saved.summaries) == "table" and tonumber(saved.done)
+        and saved.done >= 1 and saved.done < #parts and #saved.summaries == saved.done then
+        self.work.part_i = saved.done + 1
+        self.work.summaries = saved.summaries
+    end
     return true
 end
 
@@ -232,6 +243,10 @@ function Ingest:onResult(res)
     self:applyPart(data)
     w.part_i = w.part_i + 1
     if w.part_i <= #w.parts then
+        Store.savePartial(self.plugin.book.hash, w.ch.idx, {
+            done = w.part_i - 1, parts = #w.parts, bytes = #w.text,
+            max_bytes = w.max_bytes, summaries = w.summaries,
+        })
         self.state = "waiting"
         self:schedule(self:interval())
         return
@@ -343,6 +358,11 @@ function Ingest:statusText()
     local c = Store.chapterCounts(self.plugin.book.hash)
     local line = string.format("Đã nạp %d/%d chương", c.done, c.total)
     if c.failed > 0 then line = line .. string.format(", %d lỗi", c.failed) end
+    local w = self.work
+    if w and #w.parts > 1 then
+        line = line .. string.format(", chương “%s”: xong %d/%d phần",
+            RaUtil.truncate(w.ch.title or "", 40), w.part_i - 1, #w.parts)
+    end
     local extra = {
         running = "đang nạp…",
         waiting = "đang chờ lượt gửi kế tiếp",

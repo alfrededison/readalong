@@ -355,6 +355,94 @@ check(requests[1].messages[2].content:find("đoạn 1/", 1, true) ~= nil, "part 
 -- 6 requests per minute => at least 10 s apart.
 check(clock - start >= (#requests - 1) * 10, "requests are paced by the rpm setting")
 
+-- 6g2. A long chapter interrupted mid-way resumes after its last finished part.
+Store.saveChapterResult(HASH, 1, "pending", "")
+requests = {}
+responses = {
+    chat{ summary = "P1", entities = {}, setups = {}, payoffs = {} },
+    { code = 503, body = '{"error":{"message":"high demand"}}' },
+}
+ingest:close()
+ingest = Ingest:new(plugin)
+ingest:kick(0)
+runUntil(clock + 20)
+eq(#requests, 2, "part 1 sent, part 2 hit the overload")
+eq(ingest.state, "busy", "waiting out the overload")
+check(ingest:statusText():find("xong 1/", 1, true) ~= nil, "status shows part progress")
+local partial = Store.getPartial(HASH, 1)
+check(partial and partial.done == 1 and partial.parts > 1, "finished part saved")
+local n_parts = partial.parts
+-- KOReader closes; a new session picks the chapter up again.
+ingest:close()
+requests = {}
+responses = {}
+for i = 1, 12 do
+    responses[i] = chat{ summary = "Q" .. i, entities = {}, setups = {}, payoffs = {} }
+end
+ingest = Ingest:new(plugin)
+ingest:kick(0)
+runUntil(clock + 3600)
+eq(#requests, n_parts - 1, "only the unfinished parts are re-sent")
+check(requests[1].messages[2].content:find("đoạn 2/", 1, true) ~= nil, "resumes at part 2")
+chs = Store.getChapters(HASH)
+eq(chs[1].status, "done", "interrupted chapter finished")
+eq(chs[1].summary:sub(1, 8), "P1\n\nQ1", "earlier part summary kept")
+eq(Store.getPartial(HASH, 1), nil, "partial cleared when the chapter is done")
+
+-- A chapter split differently (setting changed) starts over instead.
+Store.saveChapterResult(HASH, 1, "pending", "")
+Store.savePartial(HASH, 1, { done = 1, parts = n_parts, bytes = 1, max_bytes = 1200, summaries = { "OLD" } })
+ingest:close()
+requests = {}
+responses = {}
+for i = 1, 12 do
+    responses[i] = chat{ summary = "R" .. i, entities = {}, setups = {}, payoffs = {} }
+end
+ingest = Ingest:new(plugin)
+ingest:kick(0)
+runUntil(clock + 3600)
+eq(#requests, n_parts, "mismatched progress ignored")
+eq(Store.getChapters(HASH)[1].summary:find("OLD", 1, true), nil, "stale summary dropped")
+
+-- A chapter that fails mid-way keeps its progress, so "retry failed" resumes.
+Store.saveChapterResult(HASH, 1, "pending", "")
+Store.savePartial(HASH, 1, nil)
+requests = {}
+responses = {
+    chat{ summary = "F1", entities = {}, setups = {}, payoffs = {} },
+    { code = 400, body = '{"error":{"message":"bad"}}' },
+    { code = 400, body = '{"error":{"message":"bad"}}' },
+    { code = 400, body = '{"error":{"message":"bad"}}' },
+}
+ingest:kick(0)
+runUntil(clock + 3600)
+eq(Store.getChapters(HASH)[1].status, "failed", "chapter failed after max attempts")
+eq((Store.getPartial(HASH, 1) or {}).done, 1, "failed chapter keeps its part progress")
+Store.resetFailed(HASH)
+requests = {}
+responses = {}
+for i = 1, 12 do
+    responses[i] = chat{ summary = "G" .. i, entities = {}, setups = {}, payoffs = {} }
+end
+ingest:kick(0)
+runUntil(clock + 3600)
+eq(#requests, n_parts - 1, "retry after failure resumes at the failed part")
+eq(Store.getChapters(HASH)[1].summary:sub(1, 8), "F1\n\nG1", "summary of the part before the failure kept")
+eq(Store.getPartial(HASH, 1), nil, "partial cleared once done")
+
+-- 6g3. A v1 database (no chapters.partial) is upgraded in place.
+do
+    local conn = SQ3.open("x")
+    conn:exec("ALTER TABLE chapters DROP COLUMN partial")
+    conn:close()
+    Store.init()
+    Store.savePartial(HASH, 2, { done = 1, parts = 2, bytes = 5, max_bytes = 9, summaries = { "x" } })
+    eq(Store.getPartial(HASH, 2).done, 1, "partial column added to an old database")
+    Store.savePartial(HASH, 2, nil)
+    Store.init()
+    eq(Store.getPartial(HASH, 2), nil, "init is idempotent")
+end
+
 -- 6h. Usage and misc store functions.
 local usage = Store.usageByMonth()
 check(#usage == 1 and usage[1].requests > 5 and usage[1].tokens_in >= 5000, "usage aggregated")
