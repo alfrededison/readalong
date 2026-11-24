@@ -313,7 +313,9 @@ function Ingest:onError(res)
             -- Most likely a daily quota: stop hammering, try again in an hour.
             delay = 3600
         end
-        self.state = "quota"
+        -- 5xx (e.g. Gemini's 503 "high demand") is overload, not a quota.
+        self.state = res.kind == "rate" and "quota" or "busy"
+        self.last_error_code = res.code
         self.paused_until = os.time() + delay
         self:schedule(delay)
         return
@@ -346,12 +348,19 @@ function Ingest:statusText()
         waiting = "đang chờ lượt gửi kế tiếp",
         offline = "chưa có mạng",
         quota = "bị giới hạn tốc độ, sẽ thử lại sau",
+        busy = "máy chủ nhà cung cấp đang quá tải, sẽ thử lại sau",
         auth_error = "API key bị từ chối",
     }
     if self.stopped and self.state ~= "auth_error" then
         line = line .. " (đang tạm dừng)"
     elseif extra[self.state] then
         line = line .. " (" .. extra[self.state] .. ")"
+        if (self.state == "quota" or self.state == "busy") and self.last_error_code then
+            line = line .. string.format(" [HTTP %d]", self.last_error_code)
+        end
+        if self.state == "busy" and self.rate_hits >= 3 then
+            line = line .. ". Có thể đổi sang model khác trong Cài đặt nhà cung cấp"
+        end
     end
     if self.paused_until and self.paused_until > os.time() then
         line = line .. ", thử lại sau " .. RaUtil.formatDuration(self.paused_until - os.time())

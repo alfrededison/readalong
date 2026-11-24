@@ -264,6 +264,22 @@ eq(chs[3].status, "done", "ch3 done with prose fallback")
 eq(chs[3].summary, "Vẫn là văn xuôi, không phải JSON.", "prose kept as summary")
 eq(chs[4].status, "done", "tiny chapter closed without a request")
 
+-- 6c2. A 503 "high demand" is reported as overload, not as a rate limit.
+Store.saveChapterResult(HASH, 3, "pending", "")
+requests = {}
+responses = {
+    { code = 503, body = '[{"error":{"code":503,"message":"This model is currently experiencing high demand."}}]' },
+    chat{ summary = "Ổn rồi.", entities = {}, setups = {}, payoffs = {} },
+}
+ingest:resume()
+runUntil(clock + 5)
+eq(ingest.state, "busy", "503 gives busy state")
+check(ingest:statusText():find("quá tải", 1, true) ~= nil, "status says overloaded")
+check(ingest:statusText():find("HTTP 503", 1, true) ~= nil, "status shows the HTTP code")
+check(ingest:statusText():find("giới hạn tốc độ", 1, true) == nil, "status does not claim a rate limit")
+runUntil(clock + 3600)
+eq(Store.getChapters(HASH)[3].status, "done", "ch3 done after the overload clears")
+
 -- 6d. A server that rejects response_format: retried once without it.
 Store.saveChapterResult(HASH, 3, "pending", "")
 requests = {}
