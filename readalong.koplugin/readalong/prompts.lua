@@ -5,30 +5,57 @@ local Prompts = {}
 
 local function system(language)
     return "Bạn là trợ lý đọc sách. Bạn chỉ dựa vào văn bản được cung cấp, "
-        .. "không dùng hiểu biết bên ngoài về cuốn sách, không bịa chi tiết. "
-        .. "Luôn trả lời bằng " .. language .. "."
+        .. "không dùng hiểu biết bên ngoài về cuốn sách hay tác giả kể cả khi bạn nhận ra nó, "
+        .. "không bịa chi tiết. Luôn trả lời bằng " .. language .. "."
+end
+
+-- The book may be in another language than the answer: its own names and
+-- terms may be kept, but marked as quotes rather than mixed in.
+local function languageRule(language)
+    return "- Viết bằng " .. language .. ". Tên riêng giữ đúng cách viết trong sách. "
+        .. "Thuật ngữ hay từ ngữ đặc thù của sách nếu giữ nguyên bản gốc thì đặt trong ngoặc kép, "
+        .. "có thể kèm giải nghĩa ngắn, ví dụ “Sinfonietta” (bản giao hưởng nhỏ). "
+        .. "Tên riêng viết bằng hệ chữ khác với " .. language .. " cũng đặt trong ngoặc kép. "
+        .. "Ngoài các trích dẫn đó, không chèn chữ hay ký tự của ngôn ngữ khác."
 end
 
 --[[ Chapter ingest. args:
 title, text, part_i, part_n, open_threads = {{id, setup_text}},
-previous = {{title, summary}}, language, strict (retry after bad JSON) ]]
+previous = {{title, summary}}, language,
+strict = nil | "json" | "script" (retry after bad JSON / stray characters),
+stray = {run} (the stray character runs, for strict = "script") ]]
 function Prompts.chapter(args)
     local out = {}
     out[#out + 1] = "Dưới đây là một phần của cuốn sách. Hãy đọc kỹ rồi trả về MỘT đối tượng JSON, "
         .. "không kèm chữ nào khác, theo đúng cấu trúc:"
     out[#out + 1] = [[{
-  "summary": "tóm tắt 120-220 từ: diễn biến hoặc luận điểm chính, theo thứ tự xuất hiện",
+  "summary": "tóm tắt 120-220 từ",
   "entities": [{"name": "tên", "kind": "character | concept | place | other", "note": "một câu: phần này cho biết thêm điều gì về nó"}],
   "setups": [{"text": "một câu mô tả điều tác giả cài cắm, hứa sẽ nói sau, hoặc câu hỏi bỏ ngỏ", "quote": "trích nguyên văn 5-12 từ ngay tại chỗ đó"}],
   "payoffs": [{"thread_id": 0, "text": "một hai câu: điều đó được giải đáp thế nào ở đây", "quote": "trích nguyên văn 5-12 từ ngay tại chỗ đó"}]
 }]]
     out[#out + 1] = "Quy tắc:\n"
-        .. "- entities: tối đa 12 mục quan trọng nhất, dùng đúng một cách gọi tên cho mỗi mục.\n"
-        .. "- setups: tối đa 5 mục, chỉ những chỗ thật sự để ngỏ; không có thì trả mảng rỗng.\n"
+        .. "- summary: kể lại các diễn biến hoặc luận điểm chính theo thứ tự, nói rõ ai làm gì, "
+        .. "vì sao và dẫn đến đâu. Ưu tiên điều người đọc cần nhớ để hiểu phần sau; "
+        .. "bỏ chi tiết trang trí (đồ vật, cảnh vật, thông số) trừ khi văn bản nhấn mạnh chúng.\n"
+        .. "- entities: chỉ nhân vật, nơi chốn, tổ chức hay khái niệm có vai trò thật sự trong phần này, "
+        .. "thường 3-8 mục, tối đa 12; không thêm cho đủ số lượng, bỏ đồ vật hay địa điểm chỉ thoáng qua. "
+        .. "Dùng đúng một cách gọi tên cho mỗi mục.\n"
+        .. "- setups: tối đa 5 mục, chỉ những câu hỏi, bí ẩn hay điều được hứa hẹn mà CHƯA được giải đáp "
+        .. "ngay trong phần này; việc đã diễn ra trọn vẹn trong phần này thì không tính. "
+        .. "Không có thì trả mảng rỗng.\n"
         .. "- payoffs: chỉ dùng thread_id có trong danh sách \"Các điểm còn để ngỏ\" bên dưới, "
         .. "và chỉ khi phần này thật sự giải đáp nó; không có thì trả mảng rỗng.\n"
-        .. "- quote phải chép đúng từng chữ từ văn bản."
-    if args.strict then
+        .. "- quote phải chép đúng từng chữ từ văn bản.\n"
+        .. languageRule(args.language)
+    if args.strict == "script" then
+        local shown = {}
+        for i, s in ipairs(args.stray or {}) do shown[i] = "“" .. s .. "”" end
+        out[#out + 1] = "QUAN TRỌNG: lần trước câu trả lời chèn chữ của ngôn ngữ khác không có trong sách"
+            .. (#shown > 0 and (" (" .. table.concat(shown, ", ") .. ")") or "")
+            .. ". Viết lại hoàn toàn bằng " .. args.language
+            .. ", chỉ giữ nguyên tên riêng và thuật ngữ đúng như trong sách."
+    elseif args.strict then
         out[#out + 1] = "QUAN TRỌNG: lần trước câu trả lời không phải JSON hợp lệ. "
             .. "Chỉ trả về JSON, bắt đầu bằng { và kết thúc bằng }."
     end
@@ -72,6 +99,7 @@ function Prompts.resume(args)
     local rules = {
         "Yêu cầu:",
         "- Viết văn bản thường, không dùng markdown, không dùng ký hiệu # hay *.",
+        languageRule(args.language),
     }
     if args.mode == "long" then
         rules[#rules + 1] = "- Tối đa 350 từ, chia ba phần có tiêu đề viết hoa: "

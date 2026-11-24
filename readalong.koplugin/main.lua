@@ -519,7 +519,8 @@ function ReadAlong:showBrief(mode, gap, auto)
             return
         end
         Store.addUsage(Settings:get("model"), res.usage.input, res.usage.output)
-        local text = RaUtil.trim(res.text)
+        -- No retry here (the reader is waiting): just drop leaked characters.
+        local text = RaUtil.trim(RaUtil.stripStray(res.text, messages[2].content))
         if meta.missing > 0 then
             text = text .. "\n\n" .. string.format(
                 _("(Còn %d chương trước chưa nạp xong nên phần nhắc lại có thể thiếu.)"), meta.missing)

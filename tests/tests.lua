@@ -32,6 +32,35 @@ do
     eq(RaUtil.formatDuration(3 * 86400 + 2 * 3600), "3 ngày 2 giờ", "duration days")
 end
 
+-- 1b. Stray-script detection
+do
+    local vi_src = "Aomame nghe bản Sinfonietta của Janáček trong taxi."
+    local runs = RaUtil.strayRuns("Bản nhạc gợi起 cho Aomame, dàn nhạc管 vang lên.", vi_src)
+    eq(#runs, 2, "two leaked Han runs in a Vietnamese answer")
+    eq(runs[1].text, "起", "first leaked run")
+    eq(RaUtil.stripStray("Bản nhạc gợi起 cho Aomame.", vi_src), "Bản nhạc gợi cho Aomame.", "leak stripped")
+    eq(#RaUtil.strayRuns("Nàng nghe “Sinfonietta” của Janáček.", vi_src), 0, "Latin terms never flagged")
+    eq(#RaUtil.strayRuns("Nhân vật “青豆” ngồi trên taxi.", "青豆坐在出租车里。"), 0,
+       "Han name quoted from a Chinese book is kept")
+    eq(#RaUtil.strayRuns("Cô ấy nói привет rồi đi.", vi_src), 1, "Cyrillic leak flagged")
+    eq(#RaUtil.strayRuns("青豆はタクシーで「Sinfonietta」を聴いた。", "Aomame listened to the Sinfonietta."), 0,
+       "Japanese answer about an English book: main script is not stray")
+    eq(#RaUtil.strayRuns("", vi_src), 0, "empty text")
+    -- Main script comes from the whole answer, not a Latin-heavy field.
+    local ru_src = "Раскольников вышел на улицу. Raskolnikov"
+    eq(#RaUtil.strayRuns("与Raskolnikov的对话", ru_src, "cjk"), 0, "short Latin-heavy field in a Chinese answer")
+    eq(RaUtil.mainScript("ab 你好"), RaUtil.mainScript("你好 ab"), "ties resolved the same way")
+    -- Inflected quotes from the book's own script are accepted by stem.
+    eq(#RaUtil.strayRuns("拉斯柯尔尼科夫（Раскольникова）离开了。", ru_src, "cjk"), 0, "Cyrillic name with a case ending")
+    eq(#RaUtil.strayRuns("他说привет。", ru_src, "cjk"), 1, "Cyrillic word not in the book still flagged")
+    -- Leftovers are cleaned up.
+    eq(RaUtil.stripStray("Nàng gặp Alice (拉斯) ở ga , rồi đi.", vi_src), "Nàng gặp Alice ở ga, rồi đi.",
+       "empty brackets and spaces removed")
+    -- Greek notation and Korean hanja are not leaks.
+    eq(#RaUtil.strayRuns("Hạt chứa β-carotene, kích thước 5 μm.", vi_src), 0, "Greek notation ignored")
+    eq(#RaUtil.strayRuns("그는 學校에 갔다.", "He went to school."), 0, "hanja inside Korean")
+end
+
 -- 2. JsonUtil ---------------------------------------------------------------------
 do
     eq(JsonUtil.extract('{"summary":"a"}').summary, "a", "json plain")
@@ -263,6 +292,36 @@ chs = Store.getChapters(HASH)
 eq(chs[3].status, "done", "ch3 done with prose fallback")
 eq(chs[3].summary, "Vẫn là văn xuôi, không phải JSON.", "prose kept as summary")
 eq(chs[4].status, "done", "tiny chapter closed without a request")
+
+-- 6c1. Leaked foreign characters: one retry naming them; leftovers are stripped.
+Store.saveChapterResult(HASH, 3, "pending", "")
+requests = {}
+responses = {
+    chat{ summary = "Chìa khóa gợi起 nhiều điều.", entities = { { name = "Chìa khóa", kind = "other", note = "Mở rương管." } },
+          setups = {}, payoffs = {} },
+    chat{ summary = "Chìa khóa vẫn gợi起 nhiều điều.", entities = {}, setups = {}, payoffs = {} },
+}
+ingest:kick(0)
+runUntil(clock + 3600)
+eq(#requests, 2, "stray characters trigger one retry")
+check(requests[2].messages[2].content:find("“起”", 1, true) ~= nil, "retry prompt names the leaked run")
+eq(Store.getChapters(HASH)[3].summary, "Chìa khóa vẫn gợi nhiều điều.", "leak stripped after the retry")
+
+-- A "script" retry that breaks the JSON: the first answer is kept, cleaned.
+Store.saveChapterResult(HASH, 3, "pending", "")
+requests = {}
+responses = {
+    chat{ summary = "Chìa khóa gợi起 nhiều điều.", entities = { { name = "Chìa khóa", kind = "other", note = "Mở rương." } },
+          setups = {}, payoffs = {} },
+    chat("Xin lỗi, tôi không trả JSON được."),
+}
+ingest:kick(0)
+runUntil(clock + 3600)
+eq(#requests, 2, "one script retry")
+eq(Store.getChapters(HASH)[3].summary, "Chìa khóa gợi nhiều điều.", "first answer kept and cleaned")
+local key_ent
+for _, e in ipairs(Store.getEntities(HASH, 3)) do if e.name == "Chìa khóa" then key_ent = e end end
+check(key_ent ~= nil, "entities of the first answer kept")
 
 -- 6c2. A 503 "high demand" is reported as overload, not as a rate limit.
 Store.saveChapterResult(HASH, 3, "pending", "")

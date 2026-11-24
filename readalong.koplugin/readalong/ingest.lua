@@ -157,7 +157,7 @@ function Ingest:prepare(ch)
         max_bytes = max_bytes,
         part_i = 1,
         summaries = {},
-        strict = false,
+        strict = nil,   -- nil | "json" | "script": why the next request is a retry
     }
     -- Pick up after the parts a previous session already paid for, as long
     -- as the chapter is still split the same way.
@@ -204,7 +204,11 @@ function Ingest:runPart()
         previous = self:previousSummaries(w.ch.idx),
         language = Settings:get("language"),
         strict = w.strict,
+        stray = w.stray,
     }
+    -- Everything the model was shown: names it may legitimately quote. Not
+    -- taken from a retry prompt, which itself lists the stray runs.
+    if not w.strict then w.source = messages[2].content end
     local req = Provider.buildRequest(Settings, messages, { json = true })
     w.used_json_mode = req.used_json_mode
     self.last_request = os.time()
@@ -228,18 +232,27 @@ function Ingest:onResult(res)
     self.rate_hits = 0
     Store.addUsage(Settings:get("model"), res.usage.input, res.usage.output)
     local data = JsonUtil.extract(res.text)
-    if not data or type(data.summary) ~= "string" then
-        if not w.strict then
-            -- One more try with a firmer instruction.
-            w.strict = true
-            self.state = "waiting"
-            self:schedule(self:interval())
-            return
-        end
+    local bad_json = not data or type(data.summary) ~= "string"
+    local stray = not bad_json and Ingest.findStray(data, w.source) or {}
+    if (bad_json or #stray > 0) and not w.strict then
+        -- One more try with a firmer instruction.
+        w.strict = bad_json and "json" or "script"
+        w.stray = stray
+        -- Keep a usable first answer in case the retry comes back worse.
+        w.first_data = not bad_json and data or nil
+        self.state = "waiting"
+        self:schedule(self:interval())
+        return
+    end
+    if bad_json and w.first_data then
+        -- The "script" retry broke the JSON: the first answer, cleaned, is better.
+        data = w.first_data
+    elseif bad_json then
         -- Still not JSON: keep the prose as the summary, skip the rest.
         data = { summary = RaUtil.truncate(RaUtil.trim(res.text), 3000) }
     end
-    w.strict = false
+    Ingest.stripStray(data, w.source)
+    w.strict, w.stray, w.first_data = nil, nil, nil
     self:applyPart(data)
     w.part_i = w.part_i + 1
     if w.part_i <= #w.parts then
@@ -257,6 +270,51 @@ function Ingest:onResult(res)
     self.state = "idle"
     self.plugin:onChapterIngested(w.ch.idx)
     self:schedule(0)
+end
+
+-- The model-written text fields of a chapter result (quotes are excluded:
+-- they are copied from the book and only used to locate it).
+local function eachText(data, fn)
+    if type(data.summary) == "string" then data.summary = fn(data.summary) end
+    for _, key in ipairs{ "entities", "setups", "payoffs" } do
+        if type(data[key]) == "table" then
+            for _, item in ipairs(data[key]) do
+                if type(item) == "table" then
+                    for _, f in ipairs{ "name", "note", "text" } do
+                        if type(item[f]) == "string" then item[f] = fn(item[f]) end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Main script over all text fields: one field alone can be mostly names.
+local function resultScript(data)
+    local all = {}
+    eachText(data, function(s) all[#all + 1] = s return s end)
+    return RaUtil.mainScript(table.concat(all, " "))
+end
+
+-- Distinct stray-script runs in a result, at most 5.
+function Ingest.findStray(data, source)
+    local seen, out = {}, {}
+    local main = resultScript(data)
+    eachText(data, function(s)
+        for _, r in ipairs(RaUtil.strayRuns(s, source, main)) do
+            if not seen[r.text] and #out < 5 then
+                seen[r.text] = true
+                out[#out + 1] = r.text
+            end
+        end
+        return s
+    end)
+    return out
+end
+
+function Ingest.stripStray(data, source)
+    local main = resultScript(data)
+    eachText(data, function(s) return RaUtil.stripStray(s, source, main) end)
 end
 
 function Ingest:applyPart(data)
