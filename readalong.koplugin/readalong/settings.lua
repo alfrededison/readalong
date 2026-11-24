@@ -7,7 +7,7 @@ local Settings = {}
 Settings.PRESETS = {
     { id = "gemini", name = "Google Gemini",
       base_url = "https://generativelanguage.googleapis.com/v1beta/openai",
-      model = "gemini-3.8-flash", needs_key = true,
+      model = "gemini-flash-lite-latest", needs_key = true,
       note = "Gói miễn phí: Google có thể dùng nội dung gửi lên để cải thiện sản phẩm." },
     { id = "openrouter", name = "OpenRouter",
       base_url = "https://openrouter.ai/api/v1", model = "", needs_key = true },
@@ -28,7 +28,7 @@ Settings.DEFAULTS = {
     preset = "gemini",
     base_url = "https://generativelanguage.googleapis.com/v1beta/openai",
     api_key = "",
-    model = "gemini-3.8-flash",
+    model = "gemini-flash-lite-latest",
     json_mode = true,           -- send response_format = json_object
     rpm = 6,                    -- max requests per minute sent by the plugin
     short_gap_h = 8,            -- below: no brief
