@@ -15,12 +15,14 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
 1. Chép cả thư mục `readalong.koplugin` vào `koreader/plugins/` (trên Android/Boox thường là `/sdcard/koreader/plugins/`).
 2. Khởi động lại KOReader, mở một cuốn EPUB hoặc PDF.
 3. Menu trên cùng → tab đầu tiên → **Đọc cùng AI** (mục trên cùng) → **Cài đặt**:
-   - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc tùy chỉnh). Menu hiện tên nhà cung cấp đang dùng.
+   - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc nhà cung cấp tùy chỉnh của bạn). Menu hiện tên nhà cung cấp đang dùng.
    - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần. Hoặc **Chọn model từ danh sách**: plugin lấy danh sách model của nhà cung cấp (danh sách dài như của OpenRouter thì hỏi chuỗi lọc trước).
    - **Thử kết nối**.
 4. Quay lại menu, tích **Dùng cho sách này**. Từ cuốn sau, plugin sẽ tự hỏi khi mở sách mới.
 
-Plugin nhớ key riêng cho từng nhà cung cấp: đổi nhà cung cấp là key tương ứng tự điền vào.
+Plugin nhớ key, địa chỉ và model riêng cho từng nhà cung cấp: đổi qua lại là cấu hình tương ứng tự điền vào.
+
+Nhà cung cấp tùy chỉnh (API OpenAI-compatible bất kỳ: máy chủ nạp ngoài, Ollama thứ hai, gateway…): **Chọn nhà cung cấp** → **Thêm nhà cung cấp tùy chỉnh…**, nhập tên, địa chỉ, model, key. Thêm được nhiều cái; giữ tay trên một cái để sửa hoặc xóa.
 
 ### Cài bằng script, nạp sẵn key
 
@@ -76,7 +78,7 @@ Plugin tự cắt chương và lấy text như khi nạp qua API, rồi gửi c�
 
 ### Dùng máy chủ riêng làm nhà cung cấp tùy chỉnh
 
-Muốn nhắc lại và mọi tính năng khác cũng chạy bằng Claude Code hoặc Codex: **Cài đặt** → **Chọn nhà cung cấp** → **Tùy chỉnh (OpenAI-compatible)**, địa chỉ `http://<địa chỉ máy chủ>:8787/v1`, API key là mã truy cập của máy chủ. Rồi **Chọn model từ danh sách**: danh sách hiện các lựa chọn `engine:model` của máy chủ, ví dụ `claude:sonnet`, `codex:gpt-6-luna`.
+Muốn nhắc lại và mọi tính năng khác cũng chạy bằng Claude Code hoặc Codex: **Cài đặt** → **Chọn nhà cung cấp** → **Thêm nhà cung cấp tùy chỉnh…**, địa chỉ `http://<địa chỉ máy chủ>:8787/v1`, API key là mã truy cập của máy chủ. Rồi **Chọn model từ danh sách**: danh sách hiện các lựa chọn `engine:model` của máy chủ, ví dụ `claude:sonnet`, `codex:gpt-6-luna`.
 
 - Mỗi lần gọi phải khởi động CLI, nên chậm hơn gọi API (vài giây cho một câu ngắn, lâu hơn nhiều cho một chương). Câu trả lời chưa xong sau 20 giây thì máy chủ gửi dần khoảng trắng để KOReader không ngắt kết nối.
 - Request này dùng chung giới hạn `--parallel` với việc nạp ngoài: với mặc định 1, nhắc lại phải chờ chương đang nạp xong.

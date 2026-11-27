@@ -644,7 +644,7 @@ function ReadAlong:editProvider(touchmenu_instance)
                 Settings:set("base_url", RaUtil.trim(fields[1]))
                 Settings:set("model", RaUtil.trim(fields[2]))
                 Settings:set("api_key", RaUtil.trim(fields[3]))
-                Settings:rememberKey()
+                Settings:rememberProvider()
                 -- Give JSON mode another chance with the new provider.
                 Settings:set("json_mode", true)
                 UIManager:close(dialog)
@@ -655,6 +655,97 @@ function ReadAlong:editProvider(touchmenu_instance)
     }
     UIManager:show(dialog)
     dialog:onShowKeyboard()
+end
+
+-- Add (id nil) or change one of the user's custom providers. Saving or
+-- deleting goes back up to the settings menu, whose provider list is rebuilt.
+function ReadAlong:editCustomProvider(id, touchmenu_instance)
+    local current = id and Settings:customFields(id) or { name = "", base_url = "", model = "", api_key = "" }
+    -- A new provider becomes the active one; editing or deleting the active
+    -- one changes it too. Only then is the provider in use different.
+    local touches_active = id == nil or Settings:get("preset") == id
+    local dialog
+    local function done()
+        UIManager:close(dialog)
+        if touches_active then
+            -- Give JSON mode another chance with the new provider.
+            Settings:set("json_mode", true)
+            if self.ingest then self.ingest:resume() end
+        end
+        if touchmenu_instance then touchmenu_instance:backToUpperMenu() end
+    end
+    local buttons = {
+        { text = _("Hủy"), id = "close", callback = function() UIManager:close(dialog) end },
+    }
+    if id then
+        buttons[#buttons + 1] = { text = _("Xóa"), callback = function()
+            UIManager:show(ConfirmBox:new{
+                text = string.format(_("Xóa nhà cung cấp \"%s\" cùng địa chỉ, model và key của nó?"), current.name),
+                ok_text = _("Xóa"),
+                ok_callback = function()
+                    Settings:deleteCustomProvider(id)
+                    done()
+                end,
+            })
+        end }
+    end
+    buttons[#buttons + 1] = { text = _("Lưu"), is_enter_default = true, callback = function()
+        local fields = dialog:getFields()
+        Settings:saveCustomProvider(id, { name = RaUtil.trim(fields[1]), base_url = RaUtil.trim(fields[2]),
+                                          model = RaUtil.trim(fields[3]), api_key = RaUtil.trim(fields[4]) })
+        done()
+    end }
+    dialog = MultiInputDialog:new{
+        title = id and _("Sửa nhà cung cấp tùy chỉnh") or _("Thêm nhà cung cấp tùy chỉnh"),
+        fields = {
+            { description = _("Tên hiện trong menu"), text = current.name, hint = "Máy chủ nhà" },
+            { description = _("Địa chỉ API (OpenAI-compatible)"), text = current.base_url, hint = "http://…/v1" },
+            { description = _("Model"), text = current.model,
+              hint = _("tên model (chọn từ danh sách được sau khi lưu)") },
+            { description = _("API key (để trống nếu không cần)"), text = current.api_key, hint = "sk-…" },
+        },
+        buttons = { buttons },
+    }
+    UIManager:show(dialog)
+    dialog:onShowKeyboard()
+end
+
+function ReadAlong:providerMenu()
+    local items = {}
+    local function choose(p)
+        return function(touchmenu_instance)
+            Settings:applyPreset(p.id)
+            Settings:set("json_mode", true)
+            if p.note then self:info(p.note) end
+            if touchmenu_instance then touchmenu_instance:updateItems() end
+        end
+    end
+    for __, p in ipairs(Settings.PRESETS) do
+        items[#items + 1] = {
+            text = p.name,
+            radio = true,
+            checked_func = function() return Settings:get("preset") == p.id end,
+            callback = choose(p),
+        }
+    end
+    items[#items].separator = true
+    for __, c in ipairs(Settings:customProviders()) do
+        local p = Settings:getPreset(c.id)
+        items[#items + 1] = {
+            text = p.name,
+            radio = true,
+            checked_func = function() return Settings:get("preset") == p.id end,
+            callback = choose(p),
+            hold_callback = function(touchmenu_instance) self:editCustomProvider(p.id, touchmenu_instance) end,
+        }
+    end
+    items[#items + 1] = {
+        text = _("Thêm nhà cung cấp tùy chỉnh…"),
+        keep_menu_open = true,
+        callback = function(touchmenu_instance) self:editCustomProvider(nil, touchmenu_instance) end,
+        help_text = _("Một API OpenAI-compatible bất kỳ, ví dụ máy chủ nạp ngoài (địa chỉ …/v1, key là mã truy cập). Giữ tay trên một nhà cung cấp tùy chỉnh để sửa hoặc xóa."),
+    }
+    return items
 end
 
 function ReadAlong:editNumber(title, key, touchmenu_instance, min, max)
@@ -1036,20 +1127,6 @@ end
 -- Menu ----------------------------------------------------------------------
 
 function ReadAlong:settingsMenu()
-    local presets = {}
-    for _, p in ipairs(Settings.PRESETS) do
-        presets[#presets + 1] = {
-            text = p.name,
-            radio = true,
-            checked_func = function() return Settings:get("preset") == p.id end,
-            callback = function(touchmenu_instance)
-                Settings:applyPreset(p.id)
-                Settings:set("json_mode", true)
-                if p.note then self:info(p.note) end
-                if touchmenu_instance then touchmenu_instance:updateItems() end
-            end,
-        }
-    end
     local function toggle(text, key)
         return {
             text = text,
@@ -1060,7 +1137,7 @@ function ReadAlong:settingsMenu()
     return {
         {
             text_func = function() return _("Chọn nhà cung cấp: ") .. Settings:providerName() end,
-            sub_item_table = presets,
+            sub_item_table_func = function() return self:providerMenu() end,
         },
         {
             text_func = function()

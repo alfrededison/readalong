@@ -20,9 +20,9 @@ Settings.PRESETS = {
     { id = "ollama", name = "Ollama (máy trong nhà)",
       base_url = "http://192.168.1.10:11434/v1", model = "qwen3:8b", needs_key = false,
       note = "Sửa địa chỉ IP thành máy đang chạy Ollama. Nhớ tăng num_ctx trên máy đó." },
-    { id = "custom", name = "Tùy chỉnh (OpenAI-compatible)",
-      base_url = "", model = "", needs_key = false },
 }
+-- Providers the user adds ("Thêm nhà cung cấp tùy chỉnh") are kept in the
+-- custom_providers setting as { id, name }; see Settings:customProviders().
 
 Settings.DEFAULTS = {
     preset = "gemini",
@@ -66,36 +66,150 @@ function Settings:set(key, value)
     self.store:flush()
 end
 
+-- The user's own OpenAI-compatible providers, { {id, name}, ... }. Before
+-- there could be several, the one custom provider had the id "custom": it is
+-- listed when it was in use or has a key.
+function Settings:customProviders()
+    self:open()
+    local list = self.store:readSetting("custom_providers")
+    if type(list) == "table" then return list end
+    list = {}
+    local keys = self.store:readSetting("api_keys") or {}
+    if self:get("preset") == "custom" or keys.custom then
+        list[1] = { id = "custom", name = "Tùy chỉnh" }
+    end
+    return list
+end
+
+local function customPreset(c)
+    return { id = c.id, name = c.name, base_url = "", model = "", needs_key = false, custom = true }
+end
+
 function Settings:getPreset(id)
     for _, p in ipairs(self.PRESETS) do
         if p.id == id then return p end
     end
-    return self.PRESETS[#self.PRESETS]
+    for _, c in ipairs(self:customProviders()) do
+        if c.id == id then return customPreset(c) end
+    end
+    -- A provider deleted elsewhere or a setting from a newer version: treat
+    -- it like a custom provider, which needs no key.
+    return customPreset{ id = tostring(id), name = tostring(id) }
 end
 
 function Settings:providerName()
     return self:getPreset(self:get("preset")).name
 end
 
--- Keys are remembered per preset so switching providers does not mean retyping.
-function Settings:rememberKey()
+-- What sets a provider apart from its preset: only an address or model the
+-- user changed is kept, so a new default in a later version still reaches
+-- everyone who never touched it. nil when nothing differs.
+local function stateFor(p, base_url, model)
+    local entry = {}
+    if base_url ~= p.base_url then entry.base_url = base_url end
+    if model ~= p.model then entry.model = model end
+    return next(entry) and entry or nil
+end
+
+-- Each provider keeps its key, address and model, so switching providers
+-- does not mean retyping (or re-picking a model).
+function Settings:rememberProvider()
     self:open()
+    local id = self:get("preset")
     local keys = self.store:readSetting("api_keys") or {}
-    keys[self:get("preset")] = self:get("api_key")
+    keys[id] = self:get("api_key")
+    local state = self.store:readSetting("provider_state") or {}
+    state[id] = stateFor(self:getPreset(id), self:get("base_url"), self:get("model"))
     self.store:saveSetting("api_keys", keys)
+    self.store:saveSetting("provider_state", state)
     self.store:flush()
 end
 
 function Settings:applyPreset(id)
     local p = self:getPreset(id)
-    self:rememberKey()
+    self:rememberProvider()
     local keys = self.store:readSetting("api_keys")
+    local saved = (self.store:readSetting("provider_state") or {})[p.id] or {}
     self.store:saveSetting("preset", p.id)
-    self.store:saveSetting("base_url", p.base_url)
-    self.store:saveSetting("model", p.model)
+    self.store:saveSetting("base_url", saved.base_url or p.base_url)
+    self.store:saveSetting("model", saved.model or p.model)
     self.store:saveSetting("api_key", keys[p.id] or "")
     self.store:flush()
     return p
+end
+
+--[[ Adds (id nil) or changes a custom provider from { name, base_url, model,
+api_key }. A new one becomes the active provider. Returns its id. ]]
+function Settings:saveCustomProvider(id, fields)
+    self:open()
+    local list = self:customProviders()
+    local entry
+    for _, c in ipairs(list) do
+        if c.id == id then entry = c end
+    end
+    if not entry then
+        local taken = {}
+        for _, c in ipairs(list) do taken[c.id] = true end
+        local n = #list + 1
+        while taken["custom-" .. n] do n = n + 1 end
+        entry = { id = "custom-" .. n }
+        list[#list + 1] = entry
+    end
+    -- An empty name keeps the one it had; a new provider gets a numbered one.
+    if fields.name ~= "" then
+        entry.name = fields.name
+    elseif not entry.name then
+        entry.name = "Tùy chỉnh " .. #list
+    end
+    self.store:saveSetting("custom_providers", list)
+    local is_new = id ~= entry.id
+    if is_new then self:rememberProvider() end
+    if is_new or self:get("preset") == entry.id then
+        self.store:saveSetting("preset", entry.id)
+        self.store:saveSetting("base_url", fields.base_url)
+        self.store:saveSetting("model", fields.model)
+        self.store:saveSetting("api_key", fields.api_key)
+        self:rememberProvider()
+    else
+        local keys = self.store:readSetting("api_keys") or {}
+        local state = self.store:readSetting("provider_state") or {}
+        keys[entry.id] = fields.api_key
+        state[entry.id] = stateFor(self:getPreset(entry.id), fields.base_url, fields.model)
+        self.store:saveSetting("api_keys", keys)
+        self.store:saveSetting("provider_state", state)
+    end
+    self.store:flush()
+    return entry.id
+end
+
+-- What a custom provider holds, for its edit dialog.
+function Settings:customFields(id)
+    if self:get("preset") == id then
+        return { name = self:getPreset(id).name, base_url = self:get("base_url"),
+                 model = self:get("model"), api_key = self:get("api_key") }
+    end
+    local saved = (self.store:readSetting("provider_state") or {})[id] or {}
+    return { name = self:getPreset(id).name, base_url = saved.base_url or "", model = saved.model or "",
+             api_key = (self.store:readSetting("api_keys") or {})[id] or "" }
+end
+
+-- Deleting the active provider switches to the first built-in one.
+function Settings:deleteCustomProvider(id)
+    self:open()
+    local list = {}
+    for _, c in ipairs(self:customProviders()) do
+        if c.id ~= id then list[#list + 1] = c end
+    end
+    self.store:saveSetting("custom_providers", list)
+    if self:get("preset") == id then
+        self:applyPreset(self.PRESETS[1].id)
+    end
+    local keys = self.store:readSetting("api_keys") or {}
+    local state = self.store:readSetting("provider_state") or {}
+    keys[id], state[id] = nil, nil
+    self.store:saveSetting("api_keys", keys)
+    self.store:saveSetting("provider_state", state)
+    self.store:flush()
 end
 
 -- keys.env copied next to the plugin: variable name -> preset id.
@@ -147,7 +261,7 @@ function Settings:importKeys(path)
         return 0, not ok and err or nil
     end
     content = content:gsub("^\239\187\191", "")
-    self:rememberKey()
+    self:rememberProvider()
     local keys = self.store:readSetting("api_keys")
     local count = 0
     for line in (content .. "\n"):gmatch("([^\n]*)\n") do

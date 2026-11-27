@@ -150,6 +150,108 @@ do
     Settings:applyPreset("gemini")
     eq(settings_data.api_key, "g-key", "switching back restores the earlier key")
 
+    -- Each provider keeps its address and model too.
+    settings_data = { preset = "openrouter", base_url = "https://openrouter.ai/api/v1", model = "x/y:free", api_key = "k" }
+    Settings:applyPreset("ollama")
+    settings_data.base_url = "http://10.0.0.5:11434/v1"
+    Settings:applyPreset("openrouter")
+    eq(settings_data.model, "x/y:free", "switching back restores the picked model")
+    Settings:applyPreset("ollama")
+    eq(settings_data.base_url, "http://10.0.0.5:11434/v1", "an edited address is kept per provider")
+    Settings:applyPreset("deepseek")
+    eq(settings_data.model, "deepseek-chat", "a provider never used starts from its defaults")
+
+    -- The one custom provider of earlier versions becomes the first of the list.
+    settings_data = { preset = "custom", base_url = "http://srv/v1", model = "claude:haiku", api_key = "t" }
+    local customs = Settings:customProviders()
+    check(#customs == 1 and customs[1].id == "custom", "custom: earlier custom provider listed")
+    eq(Settings:providerName(), "Tùy chỉnh", "custom: its name")
+    check(Settings:isConfigured(), "custom: configured without a key")
+    settings_data = { preset = "gemini" }
+    eq(#Settings:customProviders(), 0, "custom: none unless one was used")
+
+    -- Add, switch, edit while inactive, delete.
+    settings_data = { preset = "custom", base_url = "http://srv/v1", model = "claude:haiku", api_key = "t" }
+    local id2 = Settings:saveCustomProvider(nil, { name = "Phòng làm việc", base_url = "http://office/v1",
+                                                  model = "codex:gpt-6-luna", api_key = "o" })
+    eq(id2, "custom-2", "custom: new id")
+    eq(settings_data.preset, id2, "custom: a new provider becomes active")
+    eq(Settings:providerName(), "Phòng làm việc", "custom: named")
+    eq(settings_data.base_url, "http://office/v1", "custom: its address is in use")
+    Settings:applyPreset("custom")
+    eq(settings_data.base_url, "http://srv/v1", "custom: the first one kept its address")
+    eq(settings_data.api_key, "t", "custom: and its key")
+    Settings:saveCustomProvider(id2, { name = "Văn phòng", base_url = "http://office2/v1", model = "claude:opus", api_key = "o2" })
+    eq(settings_data.preset, "custom", "custom: editing another provider does not switch")
+    eq(settings_data.base_url, "http://srv/v1", "custom: nor touch the active one")
+    local f2 = Settings:customFields(id2)
+    check(f2.name == "Văn phòng" and f2.base_url == "http://office2/v1" and f2.model == "claude:opus"
+          and f2.api_key == "o2", "custom: edited fields stored")
+    Settings:applyPreset(id2)
+    eq(settings_data.model, "claude:opus", "custom: switching loads the edited model")
+    Settings:deleteCustomProvider(id2)
+    eq(settings_data.preset, "gemini", "custom: deleting the active one falls back to the first preset")
+    eq(#Settings:customProviders(), 1, "custom: deleted from the list")
+    eq(settings_data.api_keys[id2], nil, "custom: its key is gone")
+    eq(Settings:saveCustomProvider(nil, { name = "", base_url = "", model = "", api_key = "" }), "custom-2",
+       "custom: a free id is reused")
+    eq(Settings:providerName(), "Tùy chỉnh 2", "custom: unnamed one gets a default name")
+    Settings:saveCustomProvider("custom-2", { name = "", base_url = "http://x/v1", model = "m", api_key = "" })
+    eq(Settings:providerName(), "Tùy chỉnh 2", "custom: an emptied name keeps the old one")
+    Settings:saveCustomProvider("custom-2", { name = "Nhà", base_url = "http://x/v1", model = "m", api_key = "" })
+    Settings:saveCustomProvider("custom-2", { name = "", base_url = "http://x/v1", model = "m", api_key = "" })
+    eq(Settings:providerName(), "Nhà", "custom: and keeps a chosen one")
+
+    -- Deleting a provider that is not in use leaves the active one alone.
+    settings_data = { preset = "custom", base_url = "http://srv/v1", model = "a", api_key = "t" }
+    local inactive = Settings:saveCustomProvider(nil, { name = "B", base_url = "http://b/v1", model = "b", api_key = "kb" })
+    Settings:applyPreset("custom")
+    Settings:deleteCustomProvider(inactive)
+    check(settings_data.preset == "custom" and settings_data.base_url == "http://srv/v1" and settings_data.api_key == "t",
+          "custom: deleting another provider keeps the active one")
+    check(settings_data.provider_state[inactive] == nil and settings_data.api_keys[inactive] == nil,
+          "custom: its stored address, model and key are gone")
+    local reused = Settings:saveCustomProvider(nil, { name = "C", base_url = "http://c/v1", model = "c", api_key = "" })
+    eq(reused, inactive, "custom: the freed id is reused")
+    eq(settings_data.api_key, "", "custom: without the deleted provider's key")
+
+    -- The old custom provider, once deleted, stays deleted.
+    settings_data = { preset = "gemini", api_keys = { custom = "" } }
+    eq(#Settings:customProviders(), 1, "custom: an old custom provider with an empty key is listed")
+    Settings:deleteCustomProvider("custom")
+    eq(#Settings:customProviders(), 0, "custom: deleted")
+    settings_data.api_keys = { custom = "late" }
+    eq(#Settings:customProviders(), 0, "custom: not brought back by a key left over")
+
+    -- Only what the user changed is stored: new preset defaults still arrive.
+    settings_data = {} -- a fresh install: Gemini with its defaults
+    Settings:applyPreset("deepseek")
+    eq(settings_data.provider_state.gemini, nil, "state: an untouched provider stores nothing")
+    -- A later version changes Gemini's default while the reader uses DeepSeek.
+    local gemini = Settings:getPreset("gemini")
+    local old_default = gemini.model
+    gemini.model = "gemini-new-default"
+    Settings:applyPreset("gemini")
+    eq(settings_data.model, "gemini-new-default", "state: a new default model reaches an untouched provider")
+    eq(settings_data.provider_state.deepseek, nil, "state: nor does one only switched through store anything")
+    settings_data.model = "my-pick"
+    Settings:applyPreset("deepseek")
+    gemini.model = "gemini-newer-default"
+    Settings:applyPreset("gemini")
+    eq(settings_data.model, "my-pick", "state: a picked model is kept over a new default")
+    eq(settings_data.provider_state.gemini.base_url, nil, "state: only the changed field is stored")
+    gemini.model = old_default
+
+    -- Keys from keys.env while a custom provider is active.
+    local env2 = os.tmpname()
+    local fe = io.open(env2, "w")
+    fe:write("GEMINI_API_KEY=g9\n")
+    fe:close()
+    settings_data = { preset = "custom", base_url = "http://srv/v1", model = "a", api_key = "t" }
+    Settings:importKeys(env2)
+    check(settings_data.api_key == "t" and settings_data.api_keys.gemini == "g9" and settings_data.base_url == "http://srv/v1",
+          "importKeys: an active custom provider keeps its key and address")
+
     local env_path = os.tmpname()
     local f = io.open(env_path, "w")
     f:write('# keys\nGEMINI_API_KEY="g-new"\nexport OPENROUTER_API_KEY=or-new\nOTHER_SECRET=x\nDEEPSEEK_API_KEY=\n')
@@ -709,16 +811,75 @@ do
     Settings:applyPreset("gemini")
     Settings:applyPreset("ollama")
     eq(settings_data.api_key, "ollama-key", "main: key saved in the dialog survives a preset switch")
-    local function providerLabel()
-        for _, it in ipairs(plugin:settingsMenu()) do
+
+    -- The settings menu names the provider; custom ones are added, edited and deleted there.
+    local function find(items, prefix)
+        for _, it in ipairs(items) do
             local text = it.text_func and it.text_func() or it.text
-            if text and text:find("Chọn nhà cung cấp", 1, true) then return text end
+            if text and text:sub(1, #prefix) == prefix then return it, text end
         end
     end
-    eq(providerLabel(), "Chọn nhà cung cấp: Ollama (máy trong nhà)", "main: menu names the provider")
-    Settings:applyPreset("gemini")
-    eq(providerLabel(), "Chọn nhà cung cấp: Google Gemini", "main: and follows a switch")
-    Settings:applyPreset("ollama")
+    local function buttonOf(dialog, text)
+        for _, row in ipairs(dialog.buttons or {}) do
+            for _, b in ipairs(row) do if b.text == text then return b end end
+        end
+    end
+    local saved_settings = {}
+    for k, v in pairs(settings_data) do saved_settings[k] = v end
+    local tm = { went_up = 0, updated = 0 }
+    function tm:backToUpperMenu() self.went_up = self.went_up + 1 end
+    function tm:updateItems() self.updated = self.updated + 1 end
+    local entry, label = find(plugin:settingsMenu(), "Chọn nhà cung cấp")
+    eq(label, "Chọn nhà cung cấp: Ollama (máy trong nhà)", "main: menu names the provider")
+    local items = entry.sub_item_table_func()
+    find(items, "Thêm nhà cung cấp tùy chỉnh").callback(tm)
+    local add = shown[#shown]
+    eq(add.kind, "multiinputdialog", "main: add dialog")
+    eq(#add.fields, 4, "main: name, address, model, key")
+    eq(buttonOf(add, "Xóa"), nil, "main: nothing to delete yet")
+    add.getFields = function() return { " Máy chủ nhà ", "http://10.0.2.2:8787/v1", "claude:sonnet", "tok" } end
+    buttonOf(add, "Lưu").callback()
+    eq(tm.went_up, 1, "main: back to the settings menu after saving")
+    entry, label = find(plugin:settingsMenu(), "Chọn nhà cung cấp")
+    eq(label, "Chọn nhà cung cấp: Máy chủ nhà", "main: the new provider is active and named")
+    items = entry.sub_item_table_func()
+    local home = find(items, "Máy chủ nhà")
+    check(home ~= nil and home.radio and home.checked_func(), "main: listed and checked")
+    find(items, "Google Gemini").callback(tm)
+    eq(Settings:providerName(), "Google Gemini", "main: switching away")
+    check(not home.checked_func(), "main: no longer checked")
+    home.callback(tm)
+    eq(settings_data.base_url, "http://10.0.2.2:8787/v1", "main: switching back restores its address")
+    -- Editing a provider that is not in use leaves the JSON mode of the active one alone.
+    find(items, "Google Gemini").callback(tm)
+    settings_data.json_mode = false
+    home.hold_callback(tm)
+    shown[#shown].getFields = function() return { "Máy chủ nhà", "http://10.0.2.2:8787/v1", "claude:opus", "tok" } end
+    buttonOf(shown[#shown], "Lưu").callback()
+    eq(settings_data.json_mode, false, "main: editing an inactive provider keeps json_mode")
+    eq(settings_data.preset, "gemini", "main: and does not switch to it")
+    home.callback(tm)
+    eq(settings_data.model, "claude:opus", "main: the edit is used once switched to")
+    settings_data.json_mode = false
+    home.hold_callback(tm)
+    local edit = shown[#shown]
+    eq(edit.fields[1].text, "Máy chủ nhà", "main: edit dialog filled in")
+    eq(edit.fields[4].text, "tok", "main: with its key")
+    edit.getFields = function() return { "Máy chủ nhà", "http://10.0.2.2:8787/v1", "claude:sonnet", "tok" } end
+    buttonOf(edit, "Lưu").callback()
+    eq(settings_data.json_mode, true, "main: editing the active provider retries json_mode")
+    home.hold_callback(tm)
+    edit = shown[#shown]
+    buttonOf(edit, "Xóa").callback()
+    eq(shown[#shown].kind, "confirmbox", "main: delete asks first")
+    shown[#shown].ok_callback()
+    eq(tm.went_up, 4, "main: back up after every save or delete")
+    eq(find(plugin:settingsMenu(), "Chọn nhà cung cấp") and select(2, find(plugin:settingsMenu(), "Chọn nhà cung cấp")),
+       "Chọn nhà cung cấp: Google Gemini", "main: deleting the active one switches to Gemini")
+    check(find(find(plugin:settingsMenu(), "Chọn nhà cung cấp").sub_item_table_func(), "Máy chủ nhà") == nil,
+          "main: gone from the list")
+    for k in pairs(settings_data) do settings_data[k] = nil end
+    for k, v in pairs(saved_settings) do settings_data[k] = v end
     settings_data.base_url, settings_data.model, settings_data.api_key = "http://ollama.test/v1", "m1", ""
 
     -- New book + configured provider => the user is asked.
