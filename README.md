@@ -50,6 +50,11 @@ Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã 
 
    Một máy chủ chạy được nhiều engine; plugin chọn engine và model cho từng việc theo dạng `engine:model`:
    - `claude:<model>`: Claude Code đã đăng nhập (gói Claude). Danh sách gồm `fable`, `opus`, `sonnet`, `haiku`; nhập tay được tên model đầy đủ.
+     Trên máy không `/login` được (máy chủ, máy không có trình duyệt): tạo token bằng `claude setup-token` rồi đặt vào biến môi trường trước khi chạy máy chủ, `export CLAUDE_CODE_OAUTH_TOKEN=…`. Máy chủ không đọc `~/.claude/settings.json`. Nếu token đang nằm trong mục `env` của file đó, lệnh sau đưa mọi biến trong mục này thành biến môi trường của shell hiện tại (chạy trước lệnh khởi động máy chủ, trong cùng shell):
+
+     ```
+     eval "$(python3 -c 'import json,os,shlex; e=json.load(open(os.path.expanduser("~/.claude/settings.json"))).get("env",{}); print("\n".join("export %s=%s" % (k, shlex.quote(str(v))) for k, v in e.items()))')"
+     ```
    - `codex:<model>`: Codex CLI đã đăng nhập (tài khoản ChatGPT). Danh sách lấy từ `codex debug models`; chỉ ghi `codex` thì dùng model mặc định của tài khoản. Máy chủ bỏ qua `~/.codex/config.toml`.
    - `<tên>:<model>`: một API OpenAI-compatible bất kỳ (OpenRouter, Gemini, DeepSeek…), khai báo bằng `--provider TÊN=ĐỊA_CHỈ,BIẾN_MÔI_TRƯỜNG_CHỨA_KEY` (lặp lại được). Key nằm trên máy tính, plugin không cần biết. Danh sách lấy từ `GET /models` của nhà cung cấp.
    - `--default`: lựa chọn khi plugin không chọn (mặc định `claude`).

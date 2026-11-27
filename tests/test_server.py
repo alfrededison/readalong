@@ -883,6 +883,17 @@ class FakeCli(unittest.TestCase):
         self.tool("claude", 'sys.stderr.write("Invalid API key · Please run /login\\n"); sys.exit(1)\n')
         self.assertEqual(engines.ClaudeEngine().ask("s", "u").kind, "auth")
 
+    def test_claude_token_from_the_environment(self):
+        # No /login on the machine: a `claude setup-token` token exported before
+        # starting the server reaches Claude Code with the rest of the environment.
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "tok"
+        self.addCleanup(os.environ.pop, "CLAUDE_CODE_OAUTH_TOKEN", None)
+        self.tool("claude", 'assert os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") == "tok"\n'
+                  'assert "--setting-sources" in sys.argv\n'
+                  'print(json.dumps({"is_error": False, "result": "ok"}))\n')
+        a = engines.ClaudeEngine("sonnet").ask("s", "u")
+        self.assertTrue(a.ok, a)
+
     def test_codex(self):
         self.tool("codex", 'args = sys.argv[1:]\n'
                   'assert "--ignore-user-config" in args and args[-1] == "-"\n'
