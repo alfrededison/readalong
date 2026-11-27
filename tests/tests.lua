@@ -118,6 +118,12 @@ do
     eq(Provider.parse(raw{ network_error = "timeout" }).kind, "network", "parse network")
     eq(Provider.parse(nil).kind, "network", "parse nil")
     eq(Provider.parse(raw{ code = 200, body = "{}" }).kind, "bad_response", "parse empty 200")
+    -- The readalong server's late failure: a 200 whose body is an error.
+    local late = Provider.parse(raw{ code = 200, body = '  {"error":{"message":"claude: usage limit","type":"rate"}}' })
+    check(late.kind == "rate" and late.message == "claude: usage limit" and late.code == nil, "parse late rate")
+    eq(Provider.parse(raw{ code = 200, body = '{"error":{"message":"x","type":"auth"}}' }).kind, "auth", "parse late auth")
+    eq(Provider.parse(raw{ code = 200, body = '{"error":{"message":"x","type":"error"}}' }).kind, "transient", "parse late error")
+    eq(Provider.parse(raw{ code = 200, body = '{"error":"upstream down"}' }).kind, "transient", "parse 200 error string")
 
     settings_data = { base_url = "https://example.test/v1/", model = "m1", api_key = "k", preset = "custom" }
     local req = Provider.buildRequest(Settings, { { role = "user", content = "hi" } }, { json = true })

@@ -17,6 +17,8 @@ API (JSON, optional "Authorization: Bearer <token>"):
     POST   /v1/jobs                     -> {job_id, total}
     GET    /v1/jobs/<id>?after=<seq>    -> {status, message, total, finished, retry_in, results}
     DELETE /v1/jobs/<id>                -> {ok}
+    POST   /v1/chat/completions         -> OpenAI-style answer from the server's engine, so the
+                                           plugin's custom provider can use it for everything
 """
 import argparse
 import hmac
@@ -39,6 +41,13 @@ API_VERSION = 1
 MAX_BODY = 64 * 1024 * 1024
 KEEP_FINISHED_DAYS = 30
 JOB_ID = re.compile(r"^[0-9a-f]{8,64}$")
+# KOReader gives up on a socket after 60 s without a byte, and a chapter often
+# takes longer through a CLI. A chat answer not ready after CHAT_HOLD seconds
+# gets a 200 and a space every CHAT_KEEPALIVE seconds until it is.
+CHAT_HOLD = 20
+CHAT_KEEPALIVE = 15
+# Engine failure kind -> HTTP status the plugin reacts to the same way.
+CHAT_STATUS = {"rate": 429, "auth": 403, "busy": 503, "error": 502}
 
 
 def log(*args):
@@ -58,6 +67,8 @@ class Jobs:
         self.engine = engine
         self.clock = clock
         self.parallel = max(1, int(parallel))
+        # Engine calls at once, shared by job workers and chat requests.
+        self.slots = threading.BoundedSemaphore(self.parallel)
         self.lock = threading.Condition()
         self.jobs = {}
         os.makedirs(self.dir, exist_ok=True)
@@ -195,7 +206,8 @@ class Jobs:
         chain = job["chain_obj"]
         log(label, "-> %s" % self.engine.name)
         try:
-            answer = self.engine.ask(task["system"], task["user"])
+            with self.slots:
+                answer = self.engine.ask(task["system"], task["user"])
         except Exception as e:
             answer = engines.Answer(False, kind="error", message="engine crashed: %r" % e)
         with self.lock:
@@ -303,6 +315,57 @@ class Jobs:
         self.work()
 
 
+def message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content
+                       if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return ""
+
+
+def chat_prompt(body):
+    """(system, user) for an engine from an OpenAI chat request. System
+    messages become the system prompt; a lone user message is the prompt as
+    is, a longer conversation is written out turn by turn."""
+    messages = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(messages, list) or not messages:
+        raise ValueError("messages missing")
+    system, turns = [], []
+    for m in messages:
+        if not isinstance(m, dict):
+            raise ValueError("bad message")
+        role, text = str(m.get("role") or "user"), message_text(m.get("content"))
+        if role in ("system", "developer"):
+            system.append(text)
+        else:
+            turns.append((role, text))
+    if not turns or not any(t.strip() for _, t in turns):
+        raise ValueError("no user message")
+    if len(turns) == 1:
+        user = turns[0][1]
+    else:
+        user = "\n\n".join("[%s]\n%s" % (role, text) for role, text in turns)
+    return "\n\n".join(system), user
+
+
+def chat_completion(text, model):
+    return {
+        "id": "chatcmpl-" + secrets.token_hex(12),
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
+                     "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
+
+
+def chat_error(engine_name, answer):
+    return {"error": {"message": "%s: %s" % (engine_name, answer.message or answer.kind),
+                      "type": answer.kind}}
+
+
 def make_handler(jobs, token, info):
     class Handler(BaseHTTPRequestHandler):
         server_version = "readalong-server/%d" % API_VERSION
@@ -353,8 +416,15 @@ def make_handler(jobs, token, info):
             if not self.authorized():
                 return
             parts, _ = self.route()
-            if parts != ["v1", "jobs"]:
+            # Also without /v1, for a base URL entered as just the address.
+            chat = parts in (["v1", "chat", "completions"], ["chat", "completions"])
+            if parts != ["v1", "jobs"] and not chat:
                 return self.reply(404, {"error": {"message": "not found"}})
+            # A web page can POST text/plain to a token-less loopback server
+            # without asking first, but not JSON.
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype != "application/json":
+                return self.reply(415, {"error": {"message": "Content-Type phải là application/json."}})
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -362,13 +432,72 @@ def make_handler(jobs, token, info):
             if length <= 0 or length > MAX_BODY:
                 return self.reply(413, {"error": {"message": "Gói gửi lên rỗng hoặc quá lớn."}})
             try:
-                spec = json.loads(self.rfile.read(length).decode("utf-8"))
-                if not isinstance(spec, dict) or not isinstance(spec.get("chapters"), list):
-                    raise ValueError("chapters missing")
-                job = jobs.create(spec)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                if chat:
+                    system, user = chat_prompt(body)
+                else:
+                    if not isinstance(body, dict) or not isinstance(body.get("chapters"), list):
+                        raise ValueError("chapters missing")
+                    job = jobs.create(body)
             except (ValueError, KeyError, TypeError) as e:
                 return self.reply(400, {"error": {"message": "Gói gửi lên không hợp lệ: %s" % e}})
+            if chat:
+                return self.chat(system, user)
             self.reply(200, {"job_id": job["id"], "total": job["chain_obj"].total()})
+
+        def chat(self, system, user):
+            engine = jobs.engine
+            model = info.get("model") or engine.name
+            box = {}
+            done = threading.Event()
+            gone = threading.Event()  # the reader hung up: skip the call if not started
+
+            def call():
+                try:
+                    with jobs.slots:  # waits behind running chapters, like any job request
+                        if gone.is_set():
+                            box["answer"] = engines.Answer(False, kind="busy", message="reader hung up")
+                        else:
+                            box["answer"] = engine.ask(system, user)
+                except Exception as e:
+                    box["answer"] = engines.Answer(False, kind="error", message="engine crashed: %r" % e)
+                done.set()
+
+            log("chat -> %s (%d chars)" % (engine.name, len(system) + len(user)))
+            threading.Thread(target=call, daemon=True).start()
+            if done.wait(CHAT_HOLD):
+                answer = box["answer"]
+                if answer.ok:
+                    return self.reply(200, chat_completion(answer.text, model))
+                log("chat failed (%s): %s" % (answer.kind, answer.message[:200]))
+                return self.reply(CHAT_STATUS.get(answer.kind, 502), chat_error(engine.name, answer))
+            # Slow answer: commit to a 200 now and keep the line busy. JSON may
+            # start with whitespace, so the spaces do not spoil the body. A late
+            # failure can only be told in the body; the plugin reads its
+            # error.type as the status it would have had.
+            self.protocol_version = "HTTP/1.1"  # chunked needs it
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            try:
+                while not done.wait(CHAT_KEEPALIVE):
+                    self.wfile.write(b"1\r\n \r\n")
+                    self.wfile.flush()
+                answer = box["answer"]
+                if answer.ok:
+                    obj = chat_completion(answer.text, model)
+                else:
+                    log("chat failed (%s): %s" % (answer.kind, answer.message[:200]))
+                    obj = chat_error(engine.name, answer)
+                data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data))
+                self.wfile.flush()
+            except OSError:  # broken pipe, reset, or EPROTOTYPE on macOS
+                gone.set()
+                log("chat: the reader hung up before the answer was ready")
 
         def do_DELETE(self):
             if not self.authorized():
@@ -464,6 +593,8 @@ def main(argv=None):
         engine.name, (" (%s)" % info["model"]) if info["model"] else "",
         "two passes, %d requests at once" % jobs.parallel if jobs.parallel > 1 else "one request at a time"))
     log("Địa chỉ nhập vào plugin: http://%s:%d" % (host, args.port))
+    log("Hoặc dùng làm nhà cung cấp tùy chỉnh: địa chỉ http://%s:%d/v1, API key là mã truy cập"
+        % (host, args.port))
     if args.token:
         log("Mã truy cập nhập vào plugin: %s" % args.token)
     try:

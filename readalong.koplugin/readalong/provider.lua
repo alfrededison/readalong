@@ -127,6 +127,15 @@ function Provider.parse(raw)
     local code = tonumber(res.code) or 0
     if code == 200 then
         local data = JsonUtil.decode(res.body)
+        if type(data) == "table" and data.error ~= nil and data.choices == nil then
+            -- An error after a 200 was already sent: the readalong server does
+            -- this when its engine fails late (error.type rate/auth/busy/error),
+            -- some proxies when the upstream fails. Treat it like the status it
+            -- could not send, not as a bad answer that uses up an attempt.
+            local t = type(data.error) == "table" and data.error.type
+            local kind = (t == "rate" and "rate") or (t == "auth" and "auth") or "transient"
+            return { ok = false, kind = kind, message = Provider.errorMessage(res.body) }
+        end
         local text = data and data.choices and data.choices[1]
             and messageText(data.choices[1].message)
         if not text or text == "" then

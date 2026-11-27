@@ -66,6 +66,16 @@ Plugin tự cắt chương và lấy text như khi nạp qua API, rồi gửi c�
 - Claude Code hoặc Codex báo hết hạn mức: máy chủ tự chờ rồi thử lại, plugin hiện thông báo trong Trạng thái nạp sách.
 - **Hủy nạp ngoài** trả các chương chưa nhận về hàng đợi API.
 
+### Dùng máy chủ riêng làm nhà cung cấp tùy chỉnh
+
+Muốn nhắc lại và mọi tính năng khác cũng chạy bằng Claude Code hoặc Codex: **Cài đặt** → **Chọn nhà cung cấp** → **Tùy chỉnh (OpenAI-compatible)**, địa chỉ `http://<địa chỉ máy chủ>:8787/v1`, API key là mã truy cập của máy chủ. Máy chủ nhận `POST /v1/chat/completions` và trả lời bằng engine nó đang chạy.
+
+- Tên model trong plugin bị bỏ qua, máy chủ dùng `--model` của nó.
+- Mỗi lần gọi phải khởi động CLI, nên chậm hơn gọi API (vài giây cho một câu ngắn, lâu hơn nhiều cho một chương). Câu trả lời chưa xong sau 20 giây thì máy chủ gửi dần khoảng trắng để KOReader không ngắt kết nối.
+- Request này dùng chung giới hạn `--parallel` với việc nạp ngoài: với mặc định 1, nhắc lại phải chờ chương đang nạp xong.
+- Nên bật **Gọi mạng trong tiến trình con**, nếu không màn hình đơ trong lúc chờ.
+- Máy tính phải bật và cùng mạng thì máy đọc mới dùng được.
+
 Gói Claude và ChatGPT chỉ dành cho bạn dùng: đừng mở máy chủ ra internet hay cho người khác dùng chung, và giữ kín mã truy cập. Máy chủ và plugin nói chuyện bằng HTTP thường, không mã hóa, nên chỉ dùng trong mạng nhà. Codex ở chế độ chỉ đọc vẫn đọc được file trên máy chạy máy chủ, nên chỉ gửi sách bạn tin tưởng khi dùng `--engine codex`.
 
 Mọi nhà cung cấp đều được gọi qua chuẩn OpenAI-compatible (`/chat/completions`). Tên model mặc định trong các preset có thể đã cũ; hãy kiểm tra trang của nhà cung cấp.
@@ -114,7 +124,7 @@ Khi lỗi, xem `crash.log` trong thư mục koreader (trên Android: `adb logcat
 | `readalong/resume.lua` | Dựng bản nhắc lại |
 | `readalong/threads.lua` | Logic cài cắm–giải đáp |
 | `readalong/remote.lua` | Nạp ngoài: gửi chương lên máy chủ, nhận kết quả |
-| `server/readalong_server.py` | Máy chủ nạp ngoài (HTTP, hàng đợi, lưu đĩa) |
+| `server/readalong_server.py` | Máy chủ nạp ngoài (HTTP, hàng đợi, lưu đĩa), `/v1/chat/completions` |
 | `server/chain.py` | Chuỗi nạp chương phía máy chủ (tuần tự, hoặc hai lượt song song), prompt giống `prompts.lua` |
 | `server/engines.py` | Claude Code, Codex, API OpenAI-compatible |
 

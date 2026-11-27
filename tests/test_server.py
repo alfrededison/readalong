@@ -7,10 +7,12 @@ like run_tests.py) and the server's chapter_messages with the same input.
 """
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -165,7 +167,9 @@ class ChainTests(unittest.TestCase):
         self.assertEqual(c2.next_prompt()[:2], c.next_prompt()[:2])
 
 
-class ServerTests(unittest.TestCase):
+class ServerBase(unittest.TestCase):
+    """A live server on a random port with the mock engine."""
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.engine = engines.MockEngine()
@@ -179,17 +183,21 @@ class ServerTests(unittest.TestCase):
         self.httpd.shutdown()
         self.httpd.server_close()
 
-    def http(self, method, path, body=None, token="secret"):
+    def http(self, method, path, body=None, token="secret", ctype="application/json"):
         req = urllib.request.Request(self.base + path, method=method,
                                      data=json.dumps(body).encode() if body is not None else None)
         if token:
             req.add_header("Authorization", "Bearer " + token)
+        if body is not None and ctype:
+            req.add_header("Content-Type", ctype)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
 
+
+class ServerTests(ServerBase):
     def test_job_lifecycle(self):
         self.assertEqual(self.http("GET", "/v1/health", token="wrong")[0], 401)
         code, info = self.http("GET", "/v1/health")
@@ -219,6 +227,9 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.http("POST", "/v1/jobs", {"nope": 1})[0], 400)
         self.assertEqual(self.http("POST", "/v1/jobs", {"chapters": [{"title": "no idx", "parts": ["x"]}]})[0], 400)
         self.assertEqual(self.http("GET", "/v1/jobs/../../etc")[0], 404)
+        # A web page may send text/plain cross-origin without asking first.
+        self.assertEqual(self.http("POST", "/v1/jobs", spec([]), ctype="text/plain")[0], 415)
+        self.assertEqual(self.http("POST", "/v1/jobs", spec([]), ctype="application/json; charset=utf-8")[0], 200)
         code, created = self.http("POST", "/v1/jobs", spec([]))
         self.assertEqual(self.http("GET", "/v1/jobs/%s" % created["job_id"])[1]["status"], "done")
 
@@ -241,6 +252,98 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(again.view(job["id"], 0)["status"], "queued")
         self.assertTrue(again.step())
         self.assertEqual(again.view(job["id"], 0)["status"], "done")
+
+
+class ChatTests(ServerBase):
+    """POST /v1/chat/completions: the server as the plugin's custom provider."""
+
+    def setUp(self):
+        super().setUp()
+        self.hold = (readalong_server.CHAT_HOLD, readalong_server.CHAT_KEEPALIVE)
+
+    def tearDown(self):
+        readalong_server.CHAT_HOLD, readalong_server.CHAT_KEEPALIVE = self.hold
+        super().tearDown()
+
+    def raw_post(self, path, body):
+        req = urllib.request.Request(self.base + path, method="POST", data=json.dumps(body).encode())
+        req.add_header("Authorization", "Bearer secret")
+        req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return r.status, r.headers, r.read()
+
+    def test_answers_like_openai(self):
+        self.engine.script = [engines.Answer(True, "Tóm tắt.")]
+        code, out = self.http("POST", "/v1/chat/completions", {
+            "model": "ignored", "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": "hệ"}, {"role": "user", "content": "hỏi"}]})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["choices"][0]["message"], {"role": "assistant", "content": "Tóm tắt."})
+        self.assertEqual(self.engine.calls[-1], ("hệ", "hỏi"))
+        # Base URL without /v1, content as parts, several turns.
+        self.engine.script = [engines.Answer(True, "ok")]
+        code, _ = self.http("POST", "/chat/completions", {"messages": [
+            {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]},
+            {"role": "assistant", "content": "c"}, {"role": "user", "content": "d"}]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.engine.calls[-1], ("", "[user]\nab\n\n[assistant]\nc\n\n[user]\nd"))
+
+    def test_errors_map_to_what_the_plugin_expects(self):
+        msgs = {"messages": [{"role": "user", "content": "x"}]}
+        self.assertEqual(self.http("POST", "/v1/chat/completions", msgs, token="wrong")[0], 401)
+        for kind, status in (("rate", 429), ("auth", 403), ("busy", 503), ("error", 502)):
+            self.engine.script = [engines.Answer(False, kind=kind, message="boom")]
+            code, out = self.http("POST", "/v1/chat/completions", msgs)
+            self.assertEqual((code, out["error"]["message"]), (status, "mock: boom"))
+        for bad in ({}, {"messages": []}, {"messages": [{"role": "system", "content": "s"}]}, {"messages": ["x"]}):
+            self.assertEqual(self.http("POST", "/v1/chat/completions", bad)[0], 400, bad)
+
+    def test_slow_answer_keeps_the_line_alive(self):
+        readalong_server.CHAT_HOLD, readalong_server.CHAT_KEEPALIVE = 0.05, 0.05
+        self.engine.delay = 0.4
+        self.engine.script = [engines.Answer(True, "chậm")]
+        code, headers, raw = self.raw_post("/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual((code, headers["Transfer-Encoding"]), (200, "chunked"))
+        self.assertTrue(raw.startswith(b" "), raw[:20])
+        self.assertEqual(json.loads(raw)["choices"][0]["message"]["content"], "chậm")
+        # The plugin's own parser takes the padded body.
+        lua = lua_runtime()
+        lua.execute('package.path = "%s/?.lua;" .. package.path' % os.path.dirname(os.path.abspath(__file__)))
+        provider = lua.eval('require("readalong/provider")')
+        res = provider.parse(json.dumps({"code": 200, "body": raw.decode("utf-8")}))
+        self.assertEqual((res.ok, res.text), (True, "chậm"))
+        # A late failure can only be told in the body.
+        self.engine.script = [engines.Answer(False, kind="rate", message="usage limit")]
+        code, _, raw = self.raw_post("/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})
+        self.assertEqual((code, json.loads(raw)["error"]["type"]), (200, "rate"))
+
+    def test_waits_for_a_free_engine_slot(self):
+        readalong_server.CHAT_HOLD = 5
+        self.jobs.slots.acquire()  # a chapter request is running
+        out = {}
+        t = threading.Thread(target=lambda: out.update(r=self.http(
+            "POST", "/v1/chat/completions", {"messages": [{"role": "user", "content": "x"}]})))
+        t.start()
+        time.sleep(0.2)
+        self.assertEqual(self.engine.calls, [], "no second engine call while the slot is taken")
+        self.engine.script = [engines.Answer(True, "xong")]
+        self.jobs.slots.release()
+        t.join(5)
+        self.assertEqual(out["r"][1]["choices"][0]["message"]["content"], "xong")
+
+    def test_reader_hanging_up_skips_the_call(self):
+        readalong_server.CHAT_HOLD, readalong_server.CHAT_KEEPALIVE = 0.05, 0.02
+        self.jobs.slots.acquire()
+        body = json.dumps({"messages": [{"role": "user", "content": "x"}]}).encode()
+        s = socket.create_connection(("127.0.0.1", self.httpd.server_address[1]))
+        s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer secret\r\n"
+                  b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body))
+        self.assertTrue(s.recv(100).startswith(b"HTTP/1.1 200"))
+        s.close()
+        time.sleep(0.3)  # a few keepalive writes find the line closed
+        self.jobs.slots.release()
+        time.sleep(0.2)
+        self.assertEqual(self.engine.calls, [])
 
 
 class TokenTests(unittest.TestCase):
@@ -598,7 +701,7 @@ class FakeCli(unittest.TestCase):
 
     def tool(self, name, script):
         p = os.path.join(self.bin, name)
-        with open(p, "w") as f:
+        with open(p, "w", encoding="utf-8") as f:
             f.write("#!/usr/bin/env python3\nimport sys, json, os\n" + script)
         os.chmod(p, os.stat(p).st_mode | stat.S_IEXEC)
 
