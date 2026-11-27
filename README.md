@@ -1,48 +1,51 @@
-# Đọc cùng AI (readalong.koplugin) 0.1
+# ReadAlong AI (readalong.koplugin) 0.1
 
-Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đúng lúc. Dùng API key của chính bạn (BYOK), không có server trung gian.
+[Tiếng Việt](README-vi.md)
 
-## Tính năng
+A KOReader plugin: you do the reading, the AI reads along and reminds you of things at the right moment. It uses your own API key (BYOK), with no middleman server.
 
-- **Nhắc lại khi quay lại đọc.** Nghỉ quá 8 giờ: nhắc phần đã đọc của chương hiện tại. Nghỉ quá 72 giờ: thêm các chương trước, nhân vật hoặc khái niệm đang xuất hiện, câu hỏi còn bỏ ngỏ. Hai ngưỡng chỉnh được.
-- **Cài cắm và giải đáp.** Khi nạp từng chương, AI ghi lại chỗ tác giả để ngỏ và chỗ giải đáp. Đọc tới trang có lời giải đáp, plugin báo và cho xem lại chi tiết đã cài cắm, kèm nút nhảy về.
-- **Chống spoil theo từng sách.** Mặc định tắt: chỉ phần đã đọc (cộng một chương kế tiếp) được gửi đi, và mọi dữ liệu được lọc theo vị trí đọc trước khi tới model. Bật lên: nạp cả cuốn, chỗ "hồi sau sẽ rõ" có thể xem lời giải ngay.
-- **Nạp nền, có giới hạn tốc độ.** Mặc định 6 request mỗi phút, tự lùi khi gặp lỗi 429, tạm dừng khi mất mạng, dừng hẳn khi key sai.
-- **Nạp ngoài.** Gửi các chương chưa nạp tới máy chủ riêng chạy trên máy tính. Máy chủ nạp bằng Claude Code (gói Claude Pro/Max), Codex (tài khoản ChatGPT) hoặc một API bất kỳ. Plugin tự kéo kết quả về mỗi khi có mạng.
+## Features
 
-## Cài đặt
+- **Recap when you come back.** Away for more than 8 hours: a recap of what you have read of the current chapter. More than 72 hours: earlier chapters too, plus the characters or concepts in play and the questions still open. Both thresholds can be changed.
+- **Setups and payoffs.** While processing each chapter, the AI notes where the author leaves something open and where it gets resolved. When you reach a page with a payoff, the plugin tells you and shows the earlier setup, with a button to jump back to it.
+- **Spoiler protection per book.** Off by default: only what you have read (plus one chapter ahead) is sent, and all stored data is filtered by your reading position before it reaches the model. Turn spoilers on and the whole book is processed, so a "more on this later" passage can show its answer right away.
+- **Background processing with rate limits.** 6 requests per minute by default, backing off on 429 errors, pausing while offline, stopping for good on a rejected key.
+- **Server processing.** Send the unprocessed chapters to your own server running on a computer. The server processes them with Claude Code (Claude Pro/Max plan), Codex (ChatGPT account) or any API. The plugin pulls the results back whenever it is online.
+- **English and Vietnamese interface.** Follows KOReader's language (Vietnamese if KOReader is in Vietnamese, English otherwise), or pick one in **Settings → Language**. The AI answers in the interface language until you set **Answer language**.
 
-1. Chép cả thư mục `readalong.koplugin` vào `koreader/plugins/` (trên Android/Boox thường là `/sdcard/koreader/plugins/`).
-2. Khởi động lại KOReader, mở một cuốn EPUB hoặc PDF.
-3. Menu trên cùng → tab đầu tiên → **Đọc cùng AI** (mục trên cùng) → **Cài đặt**:
-   - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc nhà cung cấp tùy chỉnh của bạn). Menu hiện tên nhà cung cấp đang dùng.
-   - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần. Hoặc **Chọn model từ danh sách**: plugin lấy danh sách model của nhà cung cấp (danh sách dài như của OpenRouter thì hỏi chuỗi lọc trước).
-   - **Thử kết nối**.
-4. Quay lại menu, tích **Dùng cho sách này**. Từ cuốn sau, plugin sẽ tự hỏi khi mở sách mới.
+## Installation
 
-Plugin nhớ key, địa chỉ và model riêng cho từng nhà cung cấp: đổi qua lại là cấu hình tương ứng tự điền vào.
+1. Copy the whole `readalong.koplugin` folder into `koreader/plugins/` (on Android/Boox usually `/sdcard/koreader/plugins/`).
+2. Restart KOReader and open an EPUB or PDF.
+3. Top menu → first tab → **ReadAlong AI** (top entry) → **Settings**:
+   - **Provider** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, or a custom provider of yours). The menu shows the provider in use.
+   - **Address, model, API key**: paste the key, change the model name if needed. Or **Pick a model from the list**: the plugin fetches the provider's model list (for long lists such as OpenRouter's, it asks for a filter first).
+   - **Test connection**.
+4. Back in the menu, tick **Use for this book**. From the next book on, the plugin asks when you open a new book.
 
-Nhà cung cấp tùy chỉnh (API OpenAI-compatible bất kỳ: máy chủ nạp ngoài, Ollama thứ hai, gateway…): **Chọn nhà cung cấp** → **Thêm nhà cung cấp tùy chỉnh…**, nhập tên, địa chỉ, model, key. Thêm được nhiều cái; giữ tay trên một cái để sửa hoặc xóa.
+The plugin remembers the key, address and model of each provider: switch back and forth and the matching settings fill themselves in.
 
-### Cài bằng script, nạp sẵn key
+Custom providers (any OpenAI-compatible API: the processing server, a second Ollama, a gateway…): **Provider** → **Add custom provider…**, then enter a name, address, model and key. You can add several; long-press one to edit or delete it.
 
-Chép `.env.example` thành `.env`, điền key của những nhà cung cấp bạn dùng, rồi:
+### Install with the script, keys included
+
+Copy `.env.example` to `.env`, fill in the keys of the providers you use, then:
 
 ```
-python3 install.py                                   # máy Android/Boox qua adb
-python3 install.py --serial 6C1E1848                 # khi cắm nhiều máy
-python3 install.py --dest /Volumes/KOBOeReader/.adds/koreader   # máy đọc cắm dạng ổ đĩa
+python3 install.py                                   # Android/Boox device over adb
+python3 install.py --serial 6C1E1848                 # when several devices are plugged in
+python3 install.py --dest /Volumes/KOBOeReader/.adds/koreader   # e-reader mounted as a drive
 ```
 
-Script chép plugin kèm file `keys.env` chỉ chứa các key trên. Lần khởi động KOReader kế tiếp, plugin lưu key cho từng nhà cung cấp rồi xóa `keys.env`. Không dùng script thì tự chép `keys.env` (cùng định dạng với `.env.example`) vào thư mục `readalong.koplugin` trên máy đọc cũng được.
+The script copies the plugin together with a `keys.env` file holding only those keys. On the next KOReader start, the plugin stores the key of each provider and deletes `keys.env`. Without the script, you can also copy `keys.env` (same format as `.env.example`) into the `readalong.koplugin` folder on the e-reader yourself.
 
-Cho tới lần mở KOReader kế tiếp, `keys.env` nằm trong bộ nhớ máy đọc dạng văn bản thường, app nào có quyền đọc bộ nhớ cũng đọc được: mở KOReader ngay sau khi cài.
+Until KOReader next starts, `keys.env` sits in the e-reader's storage as plain text, readable by any app with storage access: open KOReader right after installing.
 
-## Nạp ngoài bằng máy chủ riêng
+## Processing on your own server
 
-Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã trả tiền, thay vì tốn hạn mức API. Nhắc lại và các tính năng khác vẫn dùng nhà cung cấp API trong Cài đặt.
+Use this to process whole books with the Claude or ChatGPT plan you already pay for, instead of spending API quota. Recaps and the other features still use the API provider from Settings.
 
-1. Trên máy tính (Python 3, không cần cài thêm thư viện):
+1. On a computer (Python 3, no extra libraries needed):
 
    ```
    python3 server/readalong_server.py --default claude:sonnet
@@ -50,94 +53,100 @@ Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã 
        --provider openrouter=https://openrouter.ai/api/v1,OPENROUTER_API_KEY
    ```
 
-   Một máy chủ chạy được nhiều engine; plugin chọn engine và model cho từng việc theo dạng `engine:model`:
-   - `claude:<model>`: Claude Code đã đăng nhập (gói Claude). Danh sách gồm `fable`, `opus`, `sonnet`, `haiku`; nhập tay được tên model đầy đủ.
-     Trên máy không `/login` được (máy chủ, máy không có trình duyệt): tạo token bằng `claude setup-token` rồi đặt vào biến môi trường trước khi chạy máy chủ, `export CLAUDE_CODE_OAUTH_TOKEN=…`. Máy chủ không đọc `~/.claude/settings.json`. Nếu token đang nằm trong mục `env` của file đó, lệnh sau đưa mọi biến trong mục này thành biến môi trường của shell hiện tại (chạy trước lệnh khởi động máy chủ, trong cùng shell):
+   One server can run several engines; the plugin picks the engine and model for each job as `engine:model`:
+   - `claude:<model>`: a signed-in Claude Code (Claude plan). The list has `fable`, `opus`, `sonnet`, `haiku`; a full model name can be typed in.
+     On a machine where `/login` is not possible (a server, no browser): create a token with `claude setup-token` and put it in the environment before starting the server, `export CLAUDE_CODE_OAUTH_TOKEN=…`. The server does not read `~/.claude/settings.json`. If the token is in that file's `env` section, this command turns every variable of that section into an environment variable of the current shell (run it before starting the server, in the same shell):
 
      ```
      eval "$(python3 -c 'import json,os,shlex; e=json.load(open(os.path.expanduser("~/.claude/settings.json"))).get("env",{}); print("\n".join("export %s=%s" % (k, shlex.quote(str(v))) for k, v in e.items()))')"
      ```
-   - `codex:<model>`: Codex CLI đã đăng nhập (tài khoản ChatGPT). Danh sách lấy từ `codex debug models`; chỉ ghi `codex` thì dùng model mặc định của tài khoản. Máy chủ bỏ qua `~/.codex/config.toml`.
-   - `<tên>:<model>`: một API OpenAI-compatible bất kỳ (OpenRouter, Gemini, DeepSeek…), khai báo bằng `--provider TÊN=ĐỊA_CHỈ,BIẾN_MÔI_TRƯỜNG_CHỨA_KEY` (lặp lại được). Key nằm trên máy tính, plugin không cần biết. Danh sách lấy từ `GET /models` của nhà cung cấp.
-   - `--default`: lựa chọn khi plugin không chọn (mặc định `claude`).
-   - `--parallel N` (mặc định 1): gửi tối đa N request cùng lúc, kể cả của nhiều sách. Với N lớn hơn 1, sách gửi tới sau đó được nạp theo hai lượt:
-     - lượt 1 đọc từng phần độc lập (tóm tắt, nhân vật, chỗ cài cắm);
-     - lượt 2 đọc lại từng phần kèm mọi chỗ cài cắm phía trước để tìm lời giải; một chỗ được giải ở nhiều nơi thì giữ nơi sớm nhất.
+   - `codex:<model>`: a signed-in Codex CLI (ChatGPT account). The list comes from `codex debug models`; plain `codex` uses the account's default model. The server ignores `~/.codex/config.toml`.
+   - `<name>:<model>`: any OpenAI-compatible API (OpenRouter, Gemini, DeepSeek…), declared with `--provider NAME=ADDRESS,ENV_VAR_HOLDING_THE_KEY` (repeatable). The key stays on the computer; the plugin never sees it. The list comes from the provider's `GET /models`.
+   - `--default`: what runs when the plugin does not choose (default `claude`).
+   - `--parallel N` (default 1): send up to N requests at once, across books too. With N above 1, books sent after that are processed in two passes:
+     - pass 1 reads each part on its own (summary, characters, setups);
+     - pass 2 reads each part again with every earlier setup to find the payoffs; a setup resolved in several places keeps the earliest.
 
-     Nhanh hơn nhiều với sách dài, nhưng text sách được gửi hai lần nên tốn khoảng gấp đôi token đầu vào. Tóm tắt cũng không có tóm tắt chương trước làm bối cảnh, nên có thể kém liền mạch hơn một chút. Việc nạp đang dở vẫn chạy tiếp theo cách cũ.
+     Much faster for long books, but the book's text is sent twice, so it costs about twice the input tokens. Summaries also lack the previous chapter's summary as context, so they may read a little less smoothly. A job already under way carries on the old way.
 
-   Khi khởi động, máy chủ in địa chỉ và mã truy cập để nhập vào plugin, ví dụ `http://192.168.1.5:8787`. Không truyền `--token` thì máy chủ tự tạo một mã ngẫu nhiên và giữ nguyên qua các lần chạy (trong `~/.readalong-server/token`). Việc nạp được lưu trong `~/.readalong-server`, nên tắt máy chủ rồi chạy lại thì nó làm tiếp.
-2. Trong plugin: **Cài đặt** → **Máy chủ nạp ngoài**, nhập địa chỉ và mã, bấm **Thử**. Rồi **Model nạp ngoài** để chọn từ danh sách của máy chủ (hoặc giữ mặc định của máy chủ, hoặc nhập tay).
-3. Mở sách → **Trạng thái nạp sách** → **Nạp ngoài (máy chủ riêng)…** → **Gửi**.
+   On start, the server prints the address and access token to enter in the plugin, for example `http://192.168.1.5:8787`. Without `--token`, the server creates a random token and keeps it across runs (in `~/.readalong-server/token`). Jobs are saved in `~/.readalong-server`, so a stopped server picks up where it left off when started again.
+2. In the plugin: **Settings** → **Processing server**, enter the address and token, tap **Test**. Then **Server processing model** to pick from the server's list (or keep the server's default, or type one in).
+3. Open a book → **Processing status** → **Process on your own server…** → **Send**.
 
-Plugin tự cắt chương và lấy text như khi nạp qua API, rồi gửi cả phần chưa đọc lên máy chủ. Dữ liệu nhận về vẫn được lọc theo vị trí đọc như bình thường. Kết quả về dần mỗi lần plugin hỏi máy chủ, khoảng một phút một lần khi sách đang mở. Đóng sách hay tắt máy đọc giữa chừng cũng được, mở sách lại là plugin hỏi tiếp.
+The plugin splits chapters and extracts text as it does for API processing, then sends the whole unprocessed part to the server. The data that comes back is still filtered by reading position as usual. Results arrive each time the plugin asks the server, about once a minute while the book is open. Closing the book or turning off the e-reader midway is fine; the plugin asks again when the book is reopened.
 
-- Chương nào lỗi trên máy chủ sẽ có trạng thái "lỗi"; **Nạp lại các chương bị lỗi** sẽ nạp tiếp qua API từ phần còn dang dở.
-- Claude Code hoặc Codex báo hết hạn mức: máy chủ tự chờ rồi thử lại, plugin hiện thông báo trong Trạng thái nạp sách.
-- **Hủy nạp ngoài** trả các chương chưa nhận về hàng đợi API.
+- A chapter that fails on the server is marked as failed; **Retry failed chapters** continues it through the API from where it stopped.
+- When Claude Code or Codex reports its quota is used up, the server waits and retries; the plugin shows a note in Processing status.
+- **Cancel server processing** puts the chapters not yet received back in the API queue.
 
-### Dùng máy chủ riêng làm nhà cung cấp tùy chỉnh
+### Using the server as a custom provider
 
-Muốn nhắc lại và mọi tính năng khác cũng chạy bằng Claude Code hoặc Codex: **Cài đặt** → **Chọn nhà cung cấp** → **Thêm nhà cung cấp tùy chỉnh…**, địa chỉ `http://<địa chỉ máy chủ>:8787/v1`, API key là mã truy cập của máy chủ. Rồi **Chọn model từ danh sách**: danh sách hiện các lựa chọn `engine:model` của máy chủ, ví dụ `claude:sonnet`, `codex:gpt-6-luna`.
+To run recaps and every other feature with Claude Code or Codex as well: **Settings** → **Provider** → **Add custom provider…**, address `http://<server address>:8787/v1`, the server's access token as API key. Then **Pick a model from the list**: it shows the server's `engine:model` choices, for example `claude:sonnet`, `codex:gpt-6-luna`.
 
-- Mỗi lần gọi phải khởi động CLI, nên chậm hơn gọi API (vài giây cho một câu ngắn, lâu hơn nhiều cho một chương). Câu trả lời chưa xong sau 20 giây thì máy chủ gửi dần khoảng trắng để KOReader không ngắt kết nối.
-- Request này dùng chung giới hạn `--parallel` với việc nạp ngoài: với mặc định 1, nhắc lại phải chờ chương đang nạp xong.
-- Nên bật **Gọi mạng trong tiến trình con**, nếu không màn hình đơ trong lúc chờ.
-- Máy tính phải bật và cùng mạng thì máy đọc mới dùng được.
+- Every call starts a CLI, so it is slower than an API (a few seconds for a short answer, much longer for a chapter). When an answer is not ready after 20 seconds, the server trickles whitespace so KOReader does not drop the connection.
+- These requests share the `--parallel` limit with server processing: with the default of 1, a recap waits for the chapter being processed.
+- Turn on **Network calls in a subprocess**, or the screen freezes while waiting.
+- The computer must be on and on the same network for the e-reader to use it.
 
-Gói Claude và ChatGPT chỉ dành cho bạn dùng: đừng mở máy chủ ra internet hay cho người khác dùng chung, và giữ kín mã truy cập. Máy chủ và plugin nói chuyện bằng HTTP thường, không mã hóa, nên chỉ dùng trong mạng nhà. Codex ở chế độ chỉ đọc vẫn đọc được file trên máy chạy máy chủ, nên chỉ gửi sách bạn tin tưởng khi dùng `codex`.
+Claude and ChatGPT plans are for your own use: do not expose the server to the internet or share it, and keep the access token private. The server and plugin talk plain, unencrypted HTTP, so use it only on your home network. Codex in read-only mode can still read files on the machine running the server, so only send books you trust when using `codex`.
 
-Mọi nhà cung cấp đều được gọi qua chuẩn OpenAI-compatible (`/chat/completions`). Tên model mặc định trong các preset có thể đã cũ; hãy kiểm tra trang của nhà cung cấp.
+Every provider is called through the OpenAI-compatible standard (`/chat/completions`). The default model names in the presets may be out of date; check the provider's page.
 
-## Tình trạng kiểm thử
+## Test status
 
-Đã chạy trên KOReader thật (v2026.07.1, máy ảo Android cấu hình Boox Poke 5) với một cuốn PDF 269 trang và nhà cung cấp giả lập (`tests/mock_llm.py`): hỏi khi mở sách mới, thử kết nối, nạp nền qua tiến trình con, báo trang có giải đáp, nhảy tới chỗ cài cắm, nhắc lại thủ công và tự nhắc lại khi mở lại sách. Ngoài ra:
+Run on real KOReader (v2026.07.1, Android emulator configured as a Boox Poke 5) with a 269-page PDF and a mock provider (`tests/mock_llm.py`): asking on a new book, testing the connection, background processing in a subprocess, payoff page notices, jumping to setups, manual recaps and automatic recaps when reopening a book. Also:
 
-- Đối chiếu từng API được dùng với mã nguồn KOReader (commit ngày 21/11/2026) và lua-ljsqlite3.
-- Kiểm tra cú pháp mọi file bằng LuaJIT.
-- 310 phép kiểm trong `tests/` chạy logic thật của plugin với KOReader giả lập: cắt chương, định vị đoạn trích, hàng đợi nạp, lùi khi lỗi, lọc chống spoil, tạo bản nhắc lại, dựng menu, sách PDF.
-- Chạy cả plugin trên một PDF thật (269 trang, mục lục 19 mục): text lấy bằng PyMuPDF theo đúng cấu trúc dữ liệu MuPDF của KOReader trả về, model được giả lập.
+- Every API used was checked against the KOReader source (commit of 21 Nov 2026) and lua-ljsqlite3.
+- Every file was syntax-checked with LuaJIT.
+- 1066 checks in `tests/` run the plugin's real logic against a stubbed KOReader: chapter splitting, quote location, the processing queue, back-off on errors, spoiler filtering, recap building, menus, PDF books, and the English catalog (every interface string translated, same format directives).
+- The whole plugin was run on a real PDF (269 pages, 19 TOC entries): text extracted with PyMuPDF in the exact data structure KOReader's MuPDF returns, with a mocked model.
 
-Chưa kiểm chứng được, cần thử trên máy:
+Not yet verified, needs trying on a device:
 
-- Gọi HTTPS tới nhà cung cấp thật (mới thử HTTP tới server giả). Nếu màn hình đơ hoặc plugin lỗi khi gọi AI, tắt **Gọi mạng trong tiến trình con** trong Cài đặt.
-- Màn e-ink thật và nhập liệu bằng bàn phím ảo của KOReader.
-- Sách EPUB trên KOReader thật (mới chạy PDF).
-- Lấy text tới hết trang cuối của sách EPUB (dùng thủ thuật nhảy tới trang cuối rồi quay lại).
-- Tốc độ lấy text PDF trên máy e-ink (mỗi chương đọc vài chục trang một lần, ngay trên luồng giao diện).
-- Chất lượng prompt với từng model.
+- HTTPS calls to real providers (only HTTP to a mock server so far). If the screen freezes or the plugin fails when calling the AI, turn off **Network calls in a subprocess** in Settings.
+- A real e-ink screen and typing with KOReader's on-screen keyboard.
+- EPUB books on real KOReader (only PDF so far).
+- Extracting text through the last page of an EPUB (it jumps to the last page and back).
+- PDF text extraction speed on an e-ink device (each chapter reads a few dozen pages at once, on the UI thread).
+- Prompt quality with each model.
 
-Khi lỗi, xem `crash.log` trong thư mục koreader (trên Android: `adb logcat`) và tìm dòng có `ReadAlong` hoặc `readalong.koplugin`.
+On errors, look in `crash.log` in the koreader folder (on Android: `adb logcat`) for lines with `ReadAlong` or `readalong.koplugin`.
 
-## Giới hạn của bản 0.1
+## Limitations of 0.1
 
-- PDF và DjVu cần có lớp chữ. Bản scan, ảnh, truyện tranh không dùng được (menu sẽ báo).
-- PDF: chương lấy từ mục lục của file; không có mục lục thì cắt mỗi 20 trang. Header, footer và chú thích hình vẫn nằm lẫn trong text gửi đi.
-- Vị trí cài cắm và giải đáp chính xác tới mức trang, không tới từng dòng.
-- Chỉ có handler OpenAI-compatible. Chưa có handler API gốc của Anthropic và Gemini.
-- Chưa có note từ highlight.
-- API key (của mọi nhà cung cấp đã nhập) lưu dạng văn bản thường trong `settings/readalong.lua`.
+- PDF and DjVu need a text layer. Scans, images and comics do not work (the menu says so).
+- PDF: chapters come from the file's table of contents; without one, the book is cut every 20 pages. Headers, footers and figure captions stay mixed into the text that is sent.
+- Setup and payoff positions are accurate to the page, not the line.
+- Only an OpenAI-compatible handler. No native Anthropic or Gemini API handler yet.
+- No notes from highlights yet.
+- The prompts sent to the model are written in Vietnamese and ask for answers in the answer language; models handle this fine, but the prompts themselves are not translated.
+- API keys (of every provider entered) are stored as plain text in `settings/readalong.lua`.
 
-## Cấu trúc
+## Layout
 
-| File | Vai trò |
+| File | Role |
 | --- | --- |
-| `main.lua` | Sự kiện mở sách, lật trang, ngủ, đóng; vị trí đọc; menu và hộp thoại |
-| `readalong/settings.lua` | Preset nhà cung cấp, giá trị mặc định |
-| `readalong/provider.lua` | Dựng request, gọi HTTP, phân loại lỗi |
-| `readalong/async.lua` | Chạy lời gọi mạng trong tiến trình con |
-| `readalong/extractor.lua` | Mục lục → chương, lấy text, định vị đoạn trích |
+| `main.lua` | Book open, page turn, suspend and close events; reading position; menus and dialogs |
+| `readalong/settings.lua` | Provider presets, defaults |
+| `readalong/i18n.lua` | Interface language; `i18n_en.lua` is the English catalog (Vietnamese source strings → English) |
+| `readalong/provider.lua` | Builds requests, makes HTTP calls, classifies errors |
+| `readalong/async.lua` | Runs network calls in a subprocess |
+| `readalong/extractor.lua` | Table of contents → chapters, text extraction, quote location |
 | `readalong/store.lua` | SQLite (`settings/readalong.sqlite3`) |
-| `readalong/ingest.lua` | Hàng đợi nạp chương |
-| `readalong/prompts.lua` | Prompt |
-| `readalong/resume.lua` | Dựng bản nhắc lại |
-| `readalong/threads.lua` | Logic cài cắm–giải đáp |
-| `readalong/remote.lua` | Nạp ngoài: gửi chương lên máy chủ, nhận kết quả |
-| `server/readalong_server.py` | Máy chủ nạp ngoài (HTTP, hàng đợi, lưu đĩa), `/v1/chat/completions` |
-| `server/chain.py` | Chuỗi nạp chương phía máy chủ (tuần tự, hoặc hai lượt song song), prompt giống `prompts.lua` |
-| `server/engines.py` | Claude Code, Codex, API OpenAI-compatible |
+| `readalong/ingest.lua` | Chapter processing queue |
+| `readalong/prompts.lua` | Prompts |
+| `readalong/resume.lua` | Builds recaps |
+| `readalong/threads.lua` | Setup–payoff logic |
+| `readalong/remote.lua` | Server processing: sends chapters to the server, receives results |
+| `server/readalong_server.py` | Processing server (HTTP, queue, disk storage), `/v1/chat/completions` |
+| `server/chain.py` | Server-side chapter chain (sequential, or two parallel passes), same prompts as `prompts.lua` |
+| `server/engines.py` | Claude Code, Codex, OpenAI-compatible APIs |
 
-## Chạy test
+### Translating the interface
+
+Interface strings are written in Vietnamese in the code, wrapped in `_()` from `readalong/i18n.lua`. Adding or changing one means adding its English text to `readalong/i18n_en.lua`; `tests/run_tests.py` fails on a string with no translation, an unused catalog entry, or format directives (`%d`, `%s`…) that differ between the two.
+
+## Running the tests
 
 ```
 pip install lupa
@@ -145,14 +154,14 @@ python3 tests/run_tests.py
 python3 tests/test_server.py
 ```
 
-`test_server.py` kiểm tra máy chủ nạp ngoài, gồm việc so prompt phía máy chủ với `prompts.lua` từng ký tự. Sửa prompt chương ở một bên thì phải sửa cả bên kia.
+`test_server.py` checks the processing server, including comparing the server-side prompts with `prompts.lua` character by character. Change a chapter prompt on one side and you must change the other too.
 
-Chạy cả plugin trên một file PDF (cần `pip install pymupdf`):
+Run the whole plugin on a PDF file (needs `pip install pymupdf`):
 
 ```
-python3 tests/run_tests.py --book sach.pdf
+python3 tests/run_tests.py --book book.pdf
 ```
 
-Mặc định model được giả lập. Muốn gửi request thật, đặt thêm `READALONG_BASE_URL`, `READALONG_MODEL`, `READALONG_API_KEY` (và `READALONG_RPM`, mặc định 6).
+The model is mocked by default. To send real requests, also set `READALONG_BASE_URL`, `READALONG_MODEL`, `READALONG_API_KEY` (and `READALONG_RPM`, default 6).
 
-Giấy phép: AGPL-3.0, cùng giấy phép với KOReader.
+License: AGPL-3.0, the same license as KOReader.

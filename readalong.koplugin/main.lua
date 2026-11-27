@@ -25,10 +25,10 @@ local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local logger = require("logger")
 local util = require("util")
-local _ = require("gettext")
 
 local Async = require("readalong/async")
 local Extractor = require("readalong/extractor")
+local I18n = require("readalong/i18n")
 local Ingest = require("readalong/ingest")
 local Prompts = require("readalong/prompts")
 local Provider = require("readalong/provider")
@@ -38,6 +38,7 @@ local Resume = require("readalong/resume")
 local Settings = require("readalong/settings")
 local Store = require("readalong/store")
 local Threads = require("readalong/threads")
+local _ = I18n.gettext
 
 local ReadAlong = WidgetContainer:extend{
     name = "readalong",
@@ -254,8 +255,8 @@ function ReadAlong:confirmFullIngest()
     -- Rough: about 3 bytes per token for Vietnamese, 4 for English.
     local tokens = math.floor(bytes / 3)
     local lines = {
-        string.format(_("Chế độ nói trước nội dung cần nạp cả cuốn: %d chương, khoảng %s token đầu vào (ước tính thô)."),
-            #self.chapters, tostring(math.floor(tokens / 1000)) .. " nghìn"),
+        string.format(_("Chế độ nói trước nội dung cần nạp cả cuốn: %d chương, khoảng %d nghìn token đầu vào (ước tính thô)."),
+            #self.chapters, math.floor(tokens / 1000)),
     }
     local price_in = tonumber(Settings:get("price_in")) or 0
     if price_in > 0 then
@@ -321,9 +322,9 @@ end
 function ReadAlong:chapterTitle(pos)
     local idx = math.floor(pos)
     for _, ch in ipairs(self.chapters or {}) do
-        if ch.idx == idx then return ch.title end
+        if ch.idx == idx then return Extractor.displayTitle(ch.title) end
     end
-    return string.format(_("Chương %d"), idx)
+    return string.format(_(Extractor.FALLBACK_CHAPTER), idx)
 end
 
 function ReadAlong:gotoPos(pos)
@@ -632,7 +633,7 @@ function ReadAlong:editProvider(touchmenu_instance)
         fields = {
             { description = _("Địa chỉ API (OpenAI-compatible)"), text = Settings:get("base_url"),
               hint = "https://…/v1" },
-            { description = _("Model"), text = Settings:get("model"), hint = "tên model" },
+            { description = _("Model"), text = Settings:get("model"), hint = _("tên model") },
             { description = _("API key (mọi key đã nhập đều lưu dạng văn bản thường trên máy)"),
               text = Settings:get("api_key"),
               hint = "sk-…" },
@@ -698,7 +699,7 @@ function ReadAlong:editCustomProvider(id, touchmenu_instance)
     dialog = MultiInputDialog:new{
         title = id and _("Sửa nhà cung cấp tùy chỉnh") or _("Thêm nhà cung cấp tùy chỉnh"),
         fields = {
-            { description = _("Tên hiện trong menu"), text = current.name, hint = "Máy chủ nhà" },
+            { description = _("Tên hiện trong menu"), text = current.name, hint = _("Máy chủ nhà") },
             { description = _("Địa chỉ API (OpenAI-compatible)"), text = current.base_url, hint = "http://…/v1" },
             { description = _("Model"), text = current.model,
               hint = _("tên model (chọn từ danh sách được sau khi lưu)") },
@@ -716,13 +717,13 @@ function ReadAlong:providerMenu()
         return function(touchmenu_instance)
             Settings:applyPreset(p.id)
             Settings:set("json_mode", true)
-            if p.note then self:info(p.note) end
+            if p.note then self:info(_(p.note)) end
             if touchmenu_instance then touchmenu_instance:updateItems() end
         end
     end
     for __, p in ipairs(Settings.PRESETS) do
         items[#items + 1] = {
-            text = p.name,
+            text = Settings.displayName(p),
             radio = true,
             checked_func = function() return Settings:get("preset") == p.id end,
             callback = choose(p),
@@ -746,6 +747,26 @@ function ReadAlong:providerMenu()
         help_text = _("Một API OpenAI-compatible bất kỳ, ví dụ máy chủ nạp ngoài (địa chỉ …/v1, key là mã truy cập). Giữ tay trên một nhà cung cấp tùy chỉnh để sửa hoặc xóa."),
     }
     return items
+end
+
+-- The interface language. A change shows on the next menu that opens.
+function ReadAlong:languageMenu()
+    local function item(text, value)
+        return {
+            text = text,
+            radio = true,
+            checked_func = function() return Settings:get("ui_language") == value end,
+            callback = function(touchmenu_instance)
+                Settings:set("ui_language", value)
+                if touchmenu_instance then touchmenu_instance:updateItems() end
+            end,
+        }
+    end
+    return {
+        item(_("Theo ngôn ngữ của KOReader"), "auto"),
+        item("Tiếng Việt", "vi"),
+        item("English", "en"),
+    }
 end
 
 function ReadAlong:editNumber(title, key, touchmenu_instance, min, max)
@@ -1181,10 +1202,20 @@ function ReadAlong:settingsMenu()
         },
         {
             text_func = function()
+                local names = { vi = "Tiếng Việt", en = "English" }
+                local choice = Settings:get("ui_language")
+                return string.format(_("Ngôn ngữ giao diện (Language): %s"),
+                    names[choice] or string.format(_("theo KOReader (%s)"), names[I18n.language()]))
+            end,
+            sub_item_table_func = function() return self:languageMenu() end,
+        },
+        {
+            text_func = function()
                 return _("Ngôn ngữ trả lời: ") .. tostring(Settings:get("language"))
             end,
             keep_menu_open = true,
             callback = function(tm) self:editText(_("AI trả lời bằng ngôn ngữ nào?"), "language", tm) end,
+            help_text = _("Chưa đặt thì AI trả lời theo ngôn ngữ giao diện."),
         },
         {
             text_func = function()
@@ -1333,7 +1364,7 @@ end
 function ReadAlong:addToMainMenu(menu_items)
     placeMenuFirst()
     menu_items.readalong = {
-        text = _("Đọc cùng AI"),
+        text_func = function() return _("Đọc cùng AI") end,
         sorting_hint = "navi",
         sub_item_table_func = function() return self:buildMenu() end,
     }

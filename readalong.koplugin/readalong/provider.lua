@@ -7,6 +7,7 @@ Split in three so the slow part can run in a forked subprocess:
   parse()         -> classifies the outcome (parent)
 ]]
 local JsonUtil = require("readalong/jsonutil")
+local _ = require("readalong/i18n").gettext
 
 local Provider = {}
 
@@ -74,7 +75,7 @@ function Provider.parseModels(raw)
     end
     local ids = Provider.modelIds(JsonUtil.decode(res.body))
     if #ids == 0 then
-        return { ok = false, kind = "bad_response", message = "Nhà cung cấp không trả danh sách model." }
+        return { ok = false, kind = "bad_response", message = _("Nhà cung cấp không trả danh sách model.") }
     end
     return { ok = true, ids = ids }
 end
@@ -157,7 +158,7 @@ kind is one of: network, auth, rate, transient, bad_request, bad_response ]]
 function Provider.parse(raw)
     local res = JsonUtil.decode(raw)
     if not res then
-        return { ok = false, kind = "network", message = "Không nhận được phản hồi." }
+        return { ok = false, kind = "network", message = _("Không nhận được phản hồi.") }
     end
     if res.network_error then
         return { ok = false, kind = "network", message = res.network_error }
@@ -178,7 +179,7 @@ function Provider.parse(raw)
             and messageText(data.choices[1].message)
         if not text or text == "" then
             return { ok = false, kind = "bad_response",
-                     message = "Phản hồi không có nội dung." }
+                     message = _("Phản hồi không có nội dung.") }
         end
         local usage = { input = 0, output = 0 }
         if type(data.usage) == "table" then

@@ -1,6 +1,8 @@
 --[[ Plugin-wide settings (provider, key, thresholds). Stored in settings/readalong.lua ]]
 local DataStorage = require("datastorage")
+local I18n = require("readalong/i18n")
 local LuaSettings = require("luasettings")
+local _ = I18n.gettext
 
 local Settings = {}
 
@@ -23,6 +25,8 @@ Settings.PRESETS = {
 }
 -- Providers the user adds ("Thêm nhà cung cấp tùy chỉnh") are kept in the
 -- custom_providers setting as { id, name }; see Settings:customProviders().
+-- Built-in names and notes are msgids: show them through Settings.displayName
+-- and gettext.
 
 Settings.DEFAULTS = {
     preset = "gemini",
@@ -33,7 +37,8 @@ Settings.DEFAULTS = {
     rpm = 6,                    -- max requests per minute sent by the plugin
     short_gap_h = 8,            -- below: no brief
     long_gap_h = 72,            -- above: brief also covers previous chapters
-    language = "tiếng Việt",    -- language of the AI's answers
+    -- language (of the AI's answers): see Settings:get, it follows ui_language
+    ui_language = "auto",       -- "auto" (KOReader's language), "vi" or "en"
     price_in = 0,               -- USD per 1M input tokens (0 = unknown)
     price_out = 0,              -- USD per 1M output tokens
     ask_new_book = true,
@@ -56,9 +61,16 @@ end
 function Settings:get(key)
     self:open()
     local v = self.store:readSetting(key)
-    if v == nil then return self.DEFAULTS[key] end
+    if v == nil then
+        if key == "language" then
+            return I18n.language() == "vi" and "tiếng Việt" or "English"
+        end
+        return self.DEFAULTS[key]
+    end
     return v
 end
+
+I18n.readChoice = function() return Settings:get("ui_language") end
 
 function Settings:set(key, value)
     self:open()
@@ -76,7 +88,7 @@ function Settings:customProviders()
     list = {}
     local keys = self.store:readSetting("api_keys") or {}
     if self:get("preset") == "custom" or keys.custom then
-        list[1] = { id = "custom", name = "Tùy chỉnh" }
+        list[1] = { id = "custom", name = _("Tùy chỉnh") }
     end
     return list
 end
@@ -97,8 +109,14 @@ function Settings:getPreset(id)
     return customPreset{ id = tostring(id), name = tostring(id) }
 end
 
+-- A built-in provider's name in the interface language; the user's own
+-- providers keep the name they were given.
+function Settings.displayName(p)
+    return p.custom and p.name or _(p.name)
+end
+
 function Settings:providerName()
-    return self:getPreset(self:get("preset")).name
+    return Settings.displayName(self:getPreset(self:get("preset")))
 end
 
 -- What sets a provider apart from its preset: only an address or model the
@@ -159,7 +177,7 @@ function Settings:saveCustomProvider(id, fields)
     if fields.name ~= "" then
         entry.name = fields.name
     elseif not entry.name then
-        entry.name = "Tùy chỉnh " .. #list
+        entry.name = _("Tùy chỉnh") .. " " .. #list
     end
     self.store:saveSetting("custom_providers", list)
     local is_new = id ~= entry.id

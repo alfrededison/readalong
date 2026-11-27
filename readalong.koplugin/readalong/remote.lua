@@ -22,6 +22,7 @@ local Settings = require("readalong/settings")
 local Store = require("readalong/store")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
+local _ = require("readalong/i18n").gettext
 
 local unpack = table.unpack or unpack
 
@@ -64,7 +65,7 @@ network | auth | gone (404: the server has no such job) | server. ]]
 function Remote.parse(raw)
     local res = JsonUtil.decode(raw)
     if not res then
-        return { ok = false, kind = "network", message = "Không nhận được phản hồi." }
+        return { ok = false, kind = "network", message = _("Không nhận được phản hồi.") }
     end
     if res.network_error then
         return { ok = false, kind = "network", message = res.network_error }
@@ -74,7 +75,7 @@ function Remote.parse(raw)
         local data = JsonUtil.decode(res.body)
         if type(data) ~= "table" then
             return { ok = false, kind = "server", code = code,
-                     message = "Phản hồi không phải JSON: địa chỉ này có đúng là máy chủ nạp ngoài không?" }
+                     message = _("Phản hồi không phải JSON: địa chỉ này có đúng là máy chủ nạp ngoài không?") }
         end
         return { ok = true, data = data }
     end
@@ -89,12 +90,12 @@ end
 
 function Remote.describe(res)
     local kinds = {
-        network = "Không kết nối được máy chủ nạp ngoài.",
-        auth = "Máy chủ từ chối mã truy cập (token).",
-        gone = "Máy chủ không có việc nạp này.",
-        server = "Máy chủ nạp ngoài báo lỗi.",
+        network = _("Không kết nối được máy chủ nạp ngoài."),
+        auth = _("Máy chủ từ chối mã truy cập (token)."),
+        gone = _("Máy chủ không có việc nạp này."),
+        server = _("Máy chủ nạp ngoài báo lỗi."),
     }
-    local text = kinds[res.kind] or "Lỗi không rõ."
+    local text = kinds[res.kind] or _("Lỗi không rõ.")
     if res.code and res.code ~= 200 then text = text .. " (HTTP " .. tostring(res.code) .. ")" end
     if res.message and res.message ~= "" then
         text = text .. "\n" .. RaUtil.truncate(res.message, 300)
@@ -114,22 +115,23 @@ end
 or callback(false, message). ]]
 -- Servers before engine choice (API 1) ignore the model and have no model list.
 Remote.MIN_API = 2
+-- A msgid: shown through gettext.
 Remote.TOO_OLD = "Máy chủ nạp ngoài là bản cũ, chưa cho chọn model. Hãy cập nhật server/readalong_server.py rồi chạy lại."
 
 function Remote.check(url, token, callback)
     if Remote.baseUrl(url) == "" then
-        callback(false, "Chưa nhập địa chỉ máy chủ.")
+        callback(false, _("Chưa nhập địa chỉ máy chủ."))
         return
     end
     return call(Remote.request("GET", url, "/v1/health", nil, token), function(res)
         if res.ok and res.data.name == "readalong-server" then
             if (tonumber(res.data.api) or 1) < Remote.MIN_API then
-                callback(false, Remote.TOO_OLD)
+                callback(false, _(Remote.TOO_OLD))
                 return
             end
             callback(true, res.data)
         elseif res.ok then
-            callback(false, "Địa chỉ này trả lời nhưng không phải máy chủ nạp ngoài của plugin.")
+            callback(false, _("Địa chỉ này trả lời nhưng không phải máy chủ nạp ngoài của plugin."))
         else
             callback(false, Remote.describe(res))
         end
@@ -140,7 +142,7 @@ end
 function Remote.models(callback)
     return call(Remote.request("GET", Settings:get("remote_url"), "/v1/models"), function(res)
         if not res.ok then
-            callback(false, res.kind == "gone" and Remote.TOO_OLD or Remote.describe(res))
+            callback(false, res.kind == "gone" and _(Remote.TOO_OLD) or Remote.describe(res))
             return
         end
         callback(true, Provider.modelIds(res.data), type(res.data.default) == "string" and res.data.default or "")
@@ -152,7 +154,7 @@ function Remote.modelName(info)
     local model = Settings:get("remote_model") or ""
     if model ~= "" then return model end
     local default = type(info) == "table" and type(info.default) == "string" and info.default or "?"
-    return default .. " (mặc định của máy chủ)"
+    return default .. _(" (mặc định của máy chủ)")
 end
 
 function Remote:job()
@@ -178,7 +180,7 @@ end
 then upload them. The local queue is held meanwhile. done(ok, count_or_message). ]]
 function Remote:send(url, done)
     if self:busy() or self:job() then
-        done(false, "Sách này đang có một việc nạp ngoài.")
+        done(false, _("Sách này đang có một việc nạp ngoài."))
         return
     end
     local plugin = self.plugin
@@ -263,7 +265,7 @@ function Remote:upload(url, items, max_bytes, finish)
         self.upload_job = nil
         if self.closed then return end
         if not res.ok or type(res.data.job_id) ~= "string" then
-            finish(false, res.ok and "Máy chủ không trả mã việc nạp." or Remote.describe(res))
+            finish(false, res.ok and _("Máy chủ không trả mã việc nạp.") or Remote.describe(res))
             return
         end
         -- A chapter that stopped waiting meanwhile keeps its status; its
@@ -298,19 +300,19 @@ asked because results are already on their way or the job is over. ]]
 function Remote:poll(callback)
     if self.closed then return end
     if self.poll_job or #self.queue > 0 or self.state == "applying" then
-        if callback then callback(nil, "Đang nhận kết quả, đợi một chút.") end
+        if callback then callback(nil, _("Đang nhận kết quả, đợi một chút.")) end
         return
     end
     local job = self:job()
     if not job then
-        if callback then callback(nil, "Việc nạp ngoài đã kết thúc.") end
+        if callback then callback(nil, _("Việc nạp ngoài đã kết thúc.")) end
         return
     end
     UIManager:unschedule(self.poll_fn)
     if not NetworkMgr:isConnected() then
         self.state = "offline"
         self:schedulePoll(Remote.POLL_OFFLINE)
-        if callback then callback(false, "Chưa có mạng.") end
+        if callback then callback(false, _("Chưa có mạng.")) end
         return
     end
     self.state = "polling"
@@ -532,32 +534,32 @@ end
 -- One line for the menu, more detail for the dialog.
 function Remote:statusText(detailed)
     if self.state == "preparing" then
-        return string.format("Nạp ngoài: đang chuẩn bị chương %d/%d",
+        return string.format(_("Nạp ngoài: đang chuẩn bị chương %d/%d"),
             self.progress and self.progress.i or 0, self.progress and self.progress.n or 0)
     elseif self.state == "uploading" then
-        return "Nạp ngoài: đang gửi lên máy chủ…"
+        return _("Nạp ngoài: đang gửi lên máy chủ…")
     end
     local job = self:job()
     if not job then return nil end
-    local line = string.format("Nạp ngoài: máy chủ xong %d/%d chương",
+    local line = string.format(_("Nạp ngoài: máy chủ xong %d/%d chương"),
         tonumber(job.finished) or 0, tonumber(job.total) or 0)
     local waiting = {
-        rate = "máy chủ hết hạn mức, sẽ tự thử lại",
-        busy = "nhà cung cấp quá tải hoặc mất mạng, máy chủ sẽ tự thử lại",
-        error = "một phần bị lỗi, máy chủ sẽ thử lại",
+        rate = _("máy chủ hết hạn mức, sẽ tự thử lại"),
+        busy = _("nhà cung cấp quá tải hoặc mất mạng, máy chủ sẽ tự thử lại"),
+        error = _("một phần bị lỗi, máy chủ sẽ thử lại"),
     }
     local extra = {
-        queued = "đang chờ lượt",
-        running = "đang nạp",
-        waiting = waiting[job.reason] or "máy chủ đang chờ để thử lại",
-        error = "máy chủ gặp lỗi, cần xem lại máy chủ",
+        queued = _("đang chờ lượt"),
+        running = _("đang nạp"),
+        waiting = waiting[job.reason] or _("máy chủ đang chờ để thử lại"),
+        error = _("máy chủ gặp lỗi, cần xem lại máy chủ"),
     }
     if self.state == "offline" then
-        line = line .. " (chưa có mạng)"
+        line = line .. _(" (chưa có mạng)")
     elseif self.state == "error" then
-        line = line .. " (không liên lạc được máy chủ)"
+        line = line .. _(" (không liên lạc được máy chủ)")
     elseif self.state == "applying" then
-        line = line .. " (đang nhận kết quả)"
+        line = line .. _(" (đang nhận kết quả)")
     elseif extra[job.status] then
         line = line .. " (" .. extra[job.status] .. ")"
     end

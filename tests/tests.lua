@@ -1633,5 +1633,160 @@ do
     Provider.perform = base_perform
 end
 
+-- 14. Interface language -------------------------------------------------------------
+do
+    local I18n = require("readalong/i18n")
+    local en = I18n.catalogs.en
+    local saved = settings_data
+    settings_data = {}
+
+    -- Which language: KOReader's unless the user picked one.
+    for lang, want in pairs{ vi = "vi", vi_VN = "vi", en = "en", pt_BR = "en", C = "en" } do
+        koreader_language = lang
+        eq(I18n.language(), want, "i18n: KOReader " .. lang)
+    end
+    koreader_language = nil
+    eq(I18n.language(), "en", "i18n: no KOReader language")
+    koreader_language = "vi"
+    settings_data.ui_language = "en"
+    eq(I18n.language(), "en", "i18n: the plugin setting wins over KOReader's")
+    eq(I18n.gettext("Cài đặt"), "Settings", "i18n: translated")
+    eq(I18n.gettext("not a msgid"), "not a msgid", "i18n: unknown text kept")
+    eq(Settings:get("language"), "English", "i18n: answers follow the interface by default")
+    settings_data.language = "tiếng Việt"
+    eq(Settings:get("language"), "tiếng Việt", "i18n: an answer language set by the user stays")
+    settings_data = { ui_language = "vi" }
+    eq(Settings:get("language"), "tiếng Việt", "i18n: Vietnamese interface, Vietnamese answers")
+    eq(I18n.gettext("Cài đặt"), "Cài đặt", "i18n: Vietnamese is the source")
+
+    -- Every msgid in the plugin has an English entry, every entry is still
+    -- used, and both sides carry the same format directives.
+    local function slurp(path)
+        local f = assert(io.open(path, "r"))
+        local text = f:read("*a")
+        f:close()
+        return text
+    end
+    local files = { "_meta.lua", "main.lua" }
+    for _, m in ipairs{ "async", "extractor", "ingest", "jsonutil", "prompts", "provider", "rautil",
+                        "remote", "resume", "settings", "store", "threads" } do
+        files[#files + 1] = "readalong/" .. m .. ".lua"
+    end
+    local sources, msgids = {}, {}
+    for _, name in ipairs(files) do
+        local text = slurp(PLUGIN .. "/" .. name)
+        sources[#sources + 1] = text
+        local i = 1
+        while true do
+            local s, e = text:find('_%("', i)
+            if not s then break end
+            local j = e + 1
+            while text:sub(j, j) ~= '"' do j = j + (text:sub(j, j) == "\\" and 2 or 1) end
+            msgids[#msgids + 1] = { id = loadstring("return " .. text:sub(e, j))(), file = name }
+            i = j + 1
+        end
+        for long in text:gmatch("_%(%[%[(.-)%]%]%)") do msgids[#msgids + 1] = { id = long, file = name } end
+    end
+    -- Texts translated where they are shown rather than where they are written.
+    for _, p in ipairs(Settings.PRESETS) do
+        if p.name:find("[\128-\255]") then msgids[#msgids + 1] = { id = p.name, file = "settings.lua" } end
+        if p.note then msgids[#msgids + 1] = { id = p.note, file = "settings.lua" } end
+    end
+    msgids[#msgids + 1] = { id = require("readalong/remote").TOO_OLD, file = "remote.lua" }
+    msgids[#msgids + 1] = { id = Extractor.FALLBACK_PART, file = "extractor.lua" }
+    msgids[#msgids + 1] = { id = Extractor.FALLBACK_CHAPTER, file = "extractor.lua" }
+    for _, d in ipairs{ "%d ngày %d giờ", "%d giờ %d phút", "%d phút" } do
+        msgids[#msgids + 1] = { id = d, file = "rautil.lua" }
+    end
+    check(#msgids > 150, "i18n: msgids found (" .. #msgids .. ")")
+    local function directives(s)
+        local out = {}
+        for d in s:gmatch("%%[%-%d%.]*[%a%%]") do out[#out + 1] = d end
+        return table.concat(out, " ")
+    end
+    local missing = {}
+    for _, m in ipairs(msgids) do
+        if not en[m.id] then
+            missing[#missing + 1] = m.file .. ": " .. m.id
+        else
+            eq(directives(en[m.id]), directives(m.id), "i18n: same format directives for " .. m.id)
+        end
+    end
+    eq(#missing, 0, "i18n: every msgid translated\n  " .. table.concat(missing, "\n  "))
+    local all = table.concat(sources, "\n")
+    for id in pairs(en) do
+        local literal = string.format("%q", id):gsub("\\\n", "\\n")
+        check(all:find(literal, 1, true) or all:find("[[" .. id .. "]]", 1, true),
+            "i18n: catalog entry still used: " .. id)
+    end
+
+    -- Toasts stay on one line in English too.
+    for _, id in ipairs{ "Trang này có lời giải đáp: xem Đọc cùng AI",
+                         "Chỗ để ngỏ ở trang này đã có lời giải: Đọc cùng AI",
+                         "Đã nhận xong dữ liệu nạp ngoài.", "Chưa có mạng nên bỏ qua bản nhắc lại.",
+                         "Chưa có kết quả mới.", "Đang nhận %d chương từ máy chủ.",
+                         "Đang nhận kết quả, đợi một chút.", "Việc nạp ngoài đã kết thúc." } do
+        check(#en[id] <= 50, "i18n: English toast fits on one line: " .. en[id])
+    end
+
+    -- The menus switch with the setting.
+    installUiStubs()
+    local ReadAlong = dofile(PLUGIN .. "/main.lua")
+    local host = {}
+    local plugin = ReadAlong:new(pluginAttrs{ document = {},
+        menu = { registerToMainMenu = function(_, p) host.plugin = p end } })
+    local function label(item) return item.text_func and item.text_func() or item.text end
+    local function find(items, prefix)
+        for _, it in ipairs(items) do
+            local text = label(it)
+            if text and text:sub(1, #prefix) == prefix then return it, text end
+        end
+    end
+    settings_data = { ui_language = "en", preset = "ollama" }
+    local menu_items = {}
+    plugin:addToMainMenu(menu_items)
+    eq(label(menu_items.readalong), "ReadAlong AI", "i18n: main menu entry in English")
+    local _, text = find(plugin:buildMenu(), "Settings")
+    eq(text, "Settings", "i18n: plugin menu in English")
+    _, text = find(plugin:settingsMenu(), "Provider")
+    eq(text, "Provider: Ollama (local machine)", "i18n: a built-in provider name translated")
+    local lang_item
+    lang_item, text = find(plugin:settingsMenu(), "Language")
+    eq(text, "Language: English", "i18n: language entry names the choice")
+    local choices = lang_item.sub_item_table_func()
+    eq(#choices, 3, "i18n: auto, Vietnamese, English")
+    local tm = { updated = 0 }
+    function tm:updateItems() self.updated = self.updated + 1 end
+    choices[2].callback(tm)
+    eq(settings_data.ui_language, "vi", "i18n: Vietnamese picked")
+    check(choices[2].checked_func() and not choices[3].checked_func(), "i18n: radio follows the setting")
+    eq(label(menu_items.readalong), "Đọc cùng AI", "i18n: the entry follows without reopening")
+    _, text = find(plugin:settingsMenu(), "Ngôn ngữ giao diện")
+    eq(text, "Ngôn ngữ giao diện (Language): Tiếng Việt", "i18n: Vietnamese label keeps the English word")
+    choices[1].callback(tm)
+    koreader_language = "de"
+    _, text = find(plugin:settingsMenu(), "Language")
+    eq(text, "Language: follow KOReader (English)", "i18n: auto names the language it resolves to")
+    eq(Settings:providerName(), "Ollama (local machine)", "i18n: provider name follows")
+    settings_data.preset = "custom"
+    eq(Settings:providerName(), "Custom", "i18n: the old unnamed custom provider")
+    eq(RaUtil.formatDuration(2 * 3600 + 5 * 60, I18n.gettext), "2 hours 5 minutes", "i18n: durations")
+    -- Fallback chapter titles are stored (and prompted) in Vietnamese, shown translated.
+    eq(Extractor.displayTitle("Phần 3"), "Part 3", "i18n: fallback part title shown in English")
+    eq(Extractor.displayTitle("Chương 12"), "Chapter 12", "i18n: fallback chapter title shown in English")
+    eq(Extractor.displayTitle("Chương 12: Mưa"), "Chương 12: Mưa", "i18n: a real title is left alone")
+    eq(string.format(Extractor.FALLBACK_PART, 3), "Phần 3", "i18n: stored title stays Vietnamese")
+    eq(RaUtil.formatDuration(2 * 3600 + 5 * 60), "2 giờ 5 phút", "i18n: prompt durations stay Vietnamese")
+
+    -- _meta.lua (loaded before the plugin is on package.path) follows the setting too.
+    settings_data = { ui_language = "en" }
+    eq(dofile(PLUGIN .. "/_meta.lua").fullname, "ReadAlong AI", "i18n: _meta in English")
+    settings_data = { ui_language = "vi" }
+    eq(dofile(PLUGIN .. "/_meta.lua").fullname, "Đọc cùng AI", "i18n: _meta in Vietnamese")
+
+    koreader_language = "vi"
+    settings_data = saved
+end
+
 print(string.format("%d passed, %d failed", passed, failures))
 return failures == 0

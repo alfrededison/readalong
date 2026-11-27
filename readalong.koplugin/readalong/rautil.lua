@@ -218,18 +218,21 @@ function RaUtil.stripStray(text, source, main)
     return RaUtil.trim(text)
 end
 
-function RaUtil.formatDuration(seconds)
+-- tr translates the format strings (the plugin's gettext); without it the
+-- text stays Vietnamese, as the prompts are.
+function RaUtil.formatDuration(seconds, tr)
+    tr = tr or function(s) return s end
     seconds = math.max(0, math.floor(seconds))
     local days = math.floor(seconds / 86400)
     local hours = math.floor((seconds % 86400) / 3600)
     if days > 0 then
-        return string.format("%d ngày %d giờ", days, hours)
+        return string.format(tr("%d ngày %d giờ"), days, hours)
     end
     local minutes = math.floor((seconds % 3600) / 60)
     if hours > 0 then
-        return string.format("%d giờ %d phút", hours, minutes)
+        return string.format(tr("%d giờ %d phút"), hours, minutes)
     end
-    return string.format("%d phút", minutes)
+    return string.format(tr("%d phút"), minutes)
 end
 
 return RaUtil

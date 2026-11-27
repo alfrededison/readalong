@@ -11,6 +11,7 @@ engine's per-page text boxes.
 ]]
 local RaUtil = require("readalong/rautil")
 local logger = require("logger")
+local _ = require("readalong/i18n").gettext
 
 local Extractor = {}
 
@@ -170,6 +171,20 @@ end
 
 --[[ Returns a list of { idx, title, start_xp, end_xp }.
 end_xp == "" means "until the end of the book". ]]
+-- Titles for chapters the table of contents does not name. They are stored
+-- and sent in the (Vietnamese) prompts, so they are kept in Vietnamese and
+-- only translated for display, by Extractor.displayTitle.
+Extractor.FALLBACK_PART = "Phần %d"
+Extractor.FALLBACK_CHAPTER = "Chương %d"
+
+function Extractor.displayTitle(title)
+    for __, fmt in ipairs{ Extractor.FALLBACK_PART, Extractor.FALLBACK_CHAPTER } do
+        local n = title:match("^" .. fmt:gsub("%%d", "(%%d+)") .. "$")
+        if n then return string.format(_(fmt), tonumber(n)) end
+    end
+    return title
+end
+
 function Extractor.buildChapters(ui)
     local doc = ui.document
     local page_count = doc:getPageCount()
@@ -234,7 +249,7 @@ function Extractor.buildChapters(ui)
             end
             if ok and type(xp) == "string" and xp ~= "" then
                 merged[#merged + 1] = {
-                    title = string.format("Phần %d", #merged + 1), xp = xp, page = page,
+                    title = string.format(Extractor.FALLBACK_PART, #merged + 1), xp = xp, page = page,
                 }
             end
             page = page + Extractor.FALLBACK_PAGES
@@ -245,7 +260,7 @@ function Extractor.buildChapters(ui)
     for i, m in ipairs(merged) do
         chapters[#chapters + 1] = {
             idx = i,
-            title = m.title ~= "" and m.title or string.format("Chương %d", i),
+            title = m.title ~= "" and m.title or string.format(Extractor.FALLBACK_CHAPTER, i),
             start_xp = m.xp,
             end_xp = merged[i + 1] and merged[i + 1].xp or "",
         }

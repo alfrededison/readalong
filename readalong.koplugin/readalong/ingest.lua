@@ -17,6 +17,7 @@ local Settings = require("readalong/settings")
 local Store = require("readalong/store")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
+local _ = require("readalong/i18n").gettext
 
 local Ingest = {}
 Ingest.__index = Ingest
@@ -416,7 +417,7 @@ function Ingest:onError(res)
     if res.kind == "auth" then
         self.stopped = true
         self.state = "auth_error"
-        self.plugin:alert("auth", "API key bị từ chối hoặc hết hạn mức. Kiểm tra lại trong Cài đặt nhà cung cấp.\n\n"
+        self.plugin:alert("auth", _("API key bị từ chối hoặc hết hạn mức. Kiểm tra lại trong Cài đặt nhà cung cấp.") .. "\n\n"
             .. (res.message or ""))
         return
     end
@@ -461,35 +462,35 @@ end
 
 function Ingest:statusText()
     local c = Store.chapterCounts(self.plugin.book.hash)
-    local line = string.format("Đã nạp %d/%d chương", c.done, c.total)
-    if c.failed > 0 then line = line .. string.format(", %d lỗi", c.failed) end
-    if c.remote > 0 then line = line .. string.format(", %d đang nạp ngoài", c.remote) end
+    local line = string.format(_("Đã nạp %d/%d chương"), c.done, c.total)
+    if c.failed > 0 then line = line .. string.format(_(", %d lỗi"), c.failed) end
+    if c.remote > 0 then line = line .. string.format(_(", %d đang nạp ngoài"), c.remote) end
     local w = self.work
     if w and #w.parts > 1 then
-        line = line .. string.format(", chương “%s”: xong %d/%d phần",
-            RaUtil.truncate(w.ch.title or "", 40), w.part_i - 1, #w.parts)
+        line = line .. string.format(_(", chương “%s”: xong %d/%d phần"),
+            RaUtil.truncate(Extractor.displayTitle(w.ch.title or ""), 40), w.part_i - 1, #w.parts)
     end
     local extra = {
-        running = "đang nạp…",
-        waiting = "đang chờ lượt gửi kế tiếp",
-        offline = "chưa có mạng",
-        quota = "bị giới hạn tốc độ, sẽ thử lại sau",
-        busy = "máy chủ nhà cung cấp đang quá tải, sẽ thử lại sau",
-        auth_error = "API key bị từ chối",
+        running = _("đang nạp…"),
+        waiting = _("đang chờ lượt gửi kế tiếp"),
+        offline = _("chưa có mạng"),
+        quota = _("bị giới hạn tốc độ, sẽ thử lại sau"),
+        busy = _("máy chủ nhà cung cấp đang quá tải, sẽ thử lại sau"),
+        auth_error = _("API key bị từ chối"),
     }
     if self.stopped and self.state ~= "auth_error" then
-        line = line .. " (đang tạm dừng)"
+        line = line .. _(" (đang tạm dừng)")
     elseif extra[self.state] then
         line = line .. " (" .. extra[self.state] .. ")"
         if (self.state == "quota" or self.state == "busy") and self.last_error_code then
             line = line .. string.format(" [HTTP %d]", self.last_error_code)
         end
         if self.state == "busy" and self.rate_hits >= 3 then
-            line = line .. ". Có thể đổi sang model khác trong Cài đặt nhà cung cấp"
+            line = line .. _(". Có thể đổi sang model khác trong Cài đặt nhà cung cấp")
         end
     end
     if self.paused_until and self.paused_until > os.time() then
-        line = line .. ", thử lại sau " .. RaUtil.formatDuration(self.paused_until - os.time())
+        line = line .. _(", thử lại sau ") .. RaUtil.formatDuration(self.paused_until - os.time(), _)
     end
     return line
 end

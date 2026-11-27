@@ -26,6 +26,9 @@ package.loaded["json"] = json
 package.loaded["logger"] = { warn = function() end, err = function(...) print("ERR", ...) end,
                              dbg = function() end, info = function() end }
 package.loaded["gettext"] = function(s) return s end
+-- KOReader's interface language; the plugin follows it unless told otherwise.
+koreader_language = "vi"
+G_reader_settings = { readSetting = function(_, k) if k == "language" then return koreader_language end end }
 package.loaded["datastorage"] = { getSettingsDir = function() return "/tmp" end }
 package.loaded["device"] = { canUseWAL = function() return false end,
                              screen = { getWidth = function() return 600 end, getHeight = function() return 800 end } }
