@@ -1058,7 +1058,10 @@ function ReadAlong:settingsMenu()
         }
     end
     return {
-        { text = _("Chọn nhà cung cấp"), sub_item_table = presets },
+        {
+            text_func = function() return _("Chọn nhà cung cấp: ") .. Settings:providerName() end,
+            sub_item_table = presets,
+        },
         {
             text_func = function()
                 local model = Settings:get("model")

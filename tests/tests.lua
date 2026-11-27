@@ -709,6 +709,16 @@ do
     Settings:applyPreset("gemini")
     Settings:applyPreset("ollama")
     eq(settings_data.api_key, "ollama-key", "main: key saved in the dialog survives a preset switch")
+    local function providerLabel()
+        for _, it in ipairs(plugin:settingsMenu()) do
+            local text = it.text_func and it.text_func() or it.text
+            if text and text:find("Chọn nhà cung cấp", 1, true) then return text end
+        end
+    end
+    eq(providerLabel(), "Chọn nhà cung cấp: Ollama (máy trong nhà)", "main: menu names the provider")
+    Settings:applyPreset("gemini")
+    eq(providerLabel(), "Chọn nhà cung cấp: Google Gemini", "main: and follows a switch")
+    Settings:applyPreset("ollama")
     settings_data.base_url, settings_data.model, settings_data.api_key = "http://ollama.test/v1", "m1", ""
 
     -- New book + configured provider => the user is asked.

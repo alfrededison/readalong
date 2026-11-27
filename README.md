@@ -15,7 +15,7 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
 1. Chép cả thư mục `readalong.koplugin` vào `koreader/plugins/` (trên Android/Boox thường là `/sdcard/koreader/plugins/`).
 2. Khởi động lại KOReader, mở một cuốn EPUB hoặc PDF.
 3. Menu trên cùng → tab đầu tiên → **Đọc cùng AI** (mục trên cùng) → **Cài đặt**:
-   - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc tùy chỉnh).
+   - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc tùy chỉnh). Menu hiện tên nhà cung cấp đang dùng.
    - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần. Hoặc **Chọn model từ danh sách**: plugin lấy danh sách model của nhà cung cấp (danh sách dài như của OpenRouter thì hỏi chuỗi lọc trước).
    - **Thử kết nối**.
 4. Quay lại menu, tích **Dùng cho sách này**. Từ cuốn sau, plugin sẽ tự hỏi khi mở sách mới.

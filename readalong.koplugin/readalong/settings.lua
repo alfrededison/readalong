@@ -73,6 +73,10 @@ function Settings:getPreset(id)
     return self.PRESETS[#self.PRESETS]
 end
 
+function Settings:providerName()
+    return self:getPreset(self:get("preset")).name
+end
+
 -- Keys are remembered per preset so switching providers does not mean retyping.
 function Settings:rememberKey()
     self:open()
