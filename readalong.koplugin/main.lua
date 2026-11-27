@@ -1181,6 +1181,24 @@ function ReadAlong:settingsMenu()
         },
         {
             text_func = function()
+                local url = Settings:get("remote_url")
+                return _("Máy chủ nạp ngoài") .. (url ~= "" and (": " .. url) or "")
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:editRemoteServer(tm) end,
+            help_text = _("Máy chủ riêng (server/readalong_server.py) nạp sách bằng Claude Code, Codex hoặc API. Dùng nút Nạp ngoài trong Trạng thái nạp sách."),
+        },
+        {
+            text_func = function()
+                local model = Settings:get("remote_model")
+                return _("Model nạp ngoài: ") .. (model ~= "" and model or _("mặc định của máy chủ"))
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:pickRemoteModel(tm) end,
+            separator = true,
+        },
+        {
+            text_func = function()
                 return string.format(_("Số request mỗi phút: %s"), tostring(Settings:get("rpm")))
             end,
             keep_menu_open = true,
@@ -1230,24 +1248,6 @@ function ReadAlong:settingsMenu()
                 self:editNumber(_("Giá token đầu ra (USD mỗi triệu token)"), "price_out", tm, 0, 1000)
             end,
             help_text = _("Chạm để sửa giá đầu vào, giữ để sửa giá đầu ra."),
-            separator = true,
-        },
-        {
-            text_func = function()
-                local url = Settings:get("remote_url")
-                return _("Máy chủ nạp ngoài") .. (url ~= "" and (": " .. url) or "")
-            end,
-            keep_menu_open = true,
-            callback = function(tm) self:editRemoteServer(tm) end,
-            help_text = _("Máy chủ riêng (server/readalong_server.py) nạp sách bằng Claude Code, Codex hoặc API. Dùng nút Nạp ngoài trong Trạng thái nạp sách."),
-        },
-        {
-            text_func = function()
-                local model = Settings:get("remote_model")
-                return _("Model nạp ngoài: ") .. (model ~= "" and model or _("mặc định của máy chủ"))
-            end,
-            keep_menu_open = true,
-            callback = function(tm) self:pickRemoteModel(tm) end,
             separator = true,
         },
         toggle(_("Tự nhắc lại khi quay lại đọc"), "auto_brief"),
