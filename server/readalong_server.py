@@ -6,19 +6,23 @@ this server runs the chapter chain with Claude Code, Codex or an
 OpenAI-compatible API, and the plugin pulls the results back whenever it is
 online. Standard library only.
 
-    python3 server/readalong_server.py --engine claude --model sonnet
-    python3 server/readalong_server.py --engine codex
-    python3 server/readalong_server.py --engine claude --parallel 4   # two passes, 4 at once
-    python3 server/readalong_server.py --engine openai --base-url https://openrouter.ai/api/v1 \\
-        --model <model> --api-key-env OPENROUTER_API_KEY
+Each request picks its engine and model as "engine" or "engine:model":
+claude:sonnet, codex:gpt-6-luna, or <provider>:<model> for an API declared
+with --provider. Requests without one use --default.
+
+    python3 server/readalong_server.py --default claude:sonnet
+    python3 server/readalong_server.py --parallel 4   # two passes, 4 requests at once
+    python3 server/readalong_server.py --default claude:sonnet \\
+        --provider openrouter=https://openrouter.ai/api/v1,OPENROUTER_API_KEY
 
 API (JSON, optional "Authorization: Bearer <token>"):
-    GET    /v1/health                   -> {ok, engine, model}
-    POST   /v1/jobs                     -> {job_id, total}
+    GET    /v1/health                   -> {ok, api, default, engines}
+    GET    /v1/models                   -> OpenAI-style model list ("engine:model" ids)
+    POST   /v1/jobs                     -> {job_id, total}  (optional "model")
     GET    /v1/jobs/<id>?after=<seq>    -> {status, message, total, finished, retry_in, results}
     DELETE /v1/jobs/<id>                -> {ok}
-    POST   /v1/chat/completions         -> OpenAI-style answer from the server's engine, so the
-                                           plugin's custom provider can use it for everything
+    POST   /v1/chat/completions         -> OpenAI-style answer, so the plugin's custom
+                                           provider can use the server for everything
 """
 import argparse
 import hmac
@@ -37,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from chain import Chain, ParallelChain, load_chain  # noqa: E402
 import engines  # noqa: E402
 
-API_VERSION = 1
+API_VERSION = 2
 MAX_BODY = 64 * 1024 * 1024
 KEEP_FINISHED_DAYS = 30
 JOB_ID = re.compile(r"^[0-9a-f]{8,64}$")
@@ -54,6 +58,120 @@ def log(*args):
     print(time.strftime("%H:%M:%S"), *args, flush=True)
 
 
+# A model name goes on a CLI command line: it must not look like a flag
+# (matched with fullmatch, so no trailing newline slips through either).
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:-]{0,99}")
+PROVIDER_NAME = re.compile(r"[a-z0-9_-]{1,32}")
+MODELS_TTL = 600       # seconds a model list is reused
+MODELS_FAIL_TTL = 60   # ... and a failed lookup, so a dead engine is not retried on every request
+
+
+def cli_engines(mock_delay=0.0):
+    """name -> (factory(model), lister or None) for the engines that need no setup."""
+    return {
+        "claude": (engines.ClaudeEngine, engines.ClaudeEngine.list_models),
+        "codex": (engines.CodexEngine, engines.CodexEngine.list_models),
+        "mock": (lambda model: engines.MockEngine(delay=mock_delay, model=model), None),
+    }
+
+
+class Registry:
+    """Engines by choice, "engine" or "engine:model" (split at the first ":";
+    OpenRouter models hold "/" and ":"). claude, codex and mock run without
+    setup; each provider is an OpenAI-compatible API declared with --provider
+    and needs a model. An empty choice means the default."""
+
+    HIDDEN = ("mock",)
+
+    def __init__(self, default="claude", providers=None, cli=None, clock=time.time):
+        self.providers = dict(providers or {})  # name -> (base_url, api_key)
+        self.cli = cli_engines() if cli is None else dict(cli)
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.cache = {}
+        self.listed = {}   # engine name -> (time, [model ids], ttl)
+        self.listing = {}  # engine name -> lock held while its list is fetched
+        self.default = ""
+        self.default = self.resolve(default)
+
+    @classmethod
+    def single(cls, engine):
+        """Every request runs this one engine (tests)."""
+        return cls(default=engine.name, cli={engine.name: (lambda model: engine, None)})
+
+    def names(self):
+        return [n for n in self.cli if n not in self.HIDDEN] + sorted(self.providers)
+
+    def resolve(self, spec):
+        """The normalised choice, or ValueError with a message for the reader."""
+        spec = str(spec or "").strip()
+        if not spec:
+            if not self.default:
+                raise ValueError("chưa chọn engine")
+            return self.default
+        name, _, model = spec.partition(":")
+        if name not in self.cli and name not in self.providers:
+            raise ValueError("máy chủ không có engine \"%s\" (có: %s)" % (name, ", ".join(self.names())))
+        if model and not MODEL_NAME.fullmatch(model):
+            raise ValueError("tên model không hợp lệ: \"%s\"" % model)
+        if name in self.providers and not model:
+            raise ValueError("%s cần tên model, ví dụ %s:<model>" % (name, name))
+        return name + (":" + model if model else "")
+
+    def get(self, spec):
+        spec = self.resolve(spec)
+        with self.lock:
+            engine = self.cache.get(spec)
+            if engine is None:
+                name, _, model = spec.partition(":")
+                if name in self.providers:
+                    url, key = self.providers[name]
+                    engine = engines.OpenAIEngine(url, model, key)
+                else:
+                    engine = self.cli[name][0](model)
+                self.cache[spec] = engine  # keeps what an engine learnt (json_mode)
+        return engine
+
+    def models(self):
+        """[(id, engine name)] for every engine that can list its models.
+        Engines are asked at once, so the slowest one sets the wait."""
+        names = self.names()
+        found = {}
+
+        def fetch(name):
+            found[name] = self.list_models(name)
+        threads = [threading.Thread(target=fetch, args=(n,), daemon=True) for n in names]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return [(name + ":" + m, name) for name in names for m in found.get(name, [])]
+
+    def list_models(self, name):
+        with self.lock:
+            busy = self.listing.setdefault(name, threading.Lock())
+        with busy:  # a second request waits for the lookup in progress and reuses it
+            now = self.clock()
+            with self.lock:
+                hit = self.listed.get(name)
+            if hit and now - hit[0] < hit[2]:
+                return hit[1]
+            try:
+                if name in self.providers:
+                    url, key = self.providers[name]
+                    ids = engines.OpenAIEngine(url, "", key).list_models()
+                else:
+                    lister = self.cli[name][1]
+                    ids = lister() if lister else []
+                ids, ttl = [m for m in ids if MODEL_NAME.fullmatch(m)], MODELS_TTL
+            except Exception as e:  # one engine down must not hide the others
+                log("cannot list %s models: %r" % (name, e))
+                ids, ttl = [], MODELS_FAIL_TTL
+            with self.lock:
+                self.listed[name] = (now, ids, ttl)
+            return ids
+
+
 class Jobs:
     """Jobs on disk (one JSON file each) plus worker threads that send their
     requests, oldest job first. A restarted server picks up where it stopped.
@@ -62,9 +180,9 @@ class Jobs:
     many requests are out at once (also across books); with 1 they use the
     sequential Chain, one request at a time."""
 
-    def __init__(self, data_dir, engine, clock=time.time, parallel=1):
+    def __init__(self, data_dir, registry, clock=time.time, parallel=1):
         self.dir = data_dir
-        self.engine = engine
+        self.registry = registry
         self.clock = clock
         self.parallel = max(1, int(parallel))
         # Engine calls at once, shared by job workers and chat requests.
@@ -105,6 +223,7 @@ class Jobs:
 
     # API -----------------------------------------------------------------------
     def create(self, spec):
+        model = self.registry.resolve(spec.get("model"))
         chain = ParallelChain(spec) if self.parallel > 1 else Chain(spec)
         book = spec.get("book") or {}
         key = str(spec.get("client_key") or "")
@@ -117,6 +236,7 @@ class Jobs:
             job = {
                 "id": secrets.token_hex(8),
                 "client_key": key,
+                "model": model,
                 "book": {"hash": str(book.get("hash") or ""), "title": str(book.get("title") or "")},
                 "status": "queued" if chain.total() > 0 else "done",
                 "message": "",
@@ -130,8 +250,8 @@ class Jobs:
             self.jobs[job["id"]] = job
             self.save(job)
             self.lock.notify_all()
-        log("job %s: %s, %d chapters%s" % (job["id"], job["book"]["title"] or "?", chain.total(),
-                                          ", two passes" if chain.kind == "parallel" else ""))
+        log("job %s: %s, %d chapters with %s%s" % (job["id"], job["book"]["title"] or "?", chain.total(),
+                                                  model, ", two passes" if chain.kind == "parallel" else ""))
         return job
 
     def view(self, jid, after):
@@ -204,12 +324,19 @@ class Jobs:
     def run(self, job, task, label):
         """Send one request and record the answer (lock not held)."""
         chain = job["chain_obj"]
-        log(label, "-> %s" % self.engine.name)
+        # Jobs from before engine choice have no model: the default runs them.
+        model = job.get("model") or ""
+        log(label, "-> %s" % (model or self.registry.default))
         try:
-            with self.slots:
-                answer = self.engine.ask(task["system"], task["user"])
-        except Exception as e:
-            answer = engines.Answer(False, kind="error", message="engine crashed: %r" % e)
+            engine = self.registry.get(model)
+        except ValueError as e:  # e.g. its provider is gone after a restart
+            answer = engines.Answer(False, kind="auth", message=str(e))
+        else:
+            try:
+                with self.slots:
+                    answer = engine.ask(task["system"], task["user"])
+            except Exception as e:
+                answer = engines.Answer(False, kind="error", message="engine crashed: %r" % e)
         with self.lock:
             if self.jobs.get(job["id"]) is not job:  # cancelled meanwhile
                 return
@@ -361,12 +488,14 @@ def chat_completion(text, model):
     }
 
 
-def chat_error(engine_name, answer):
-    return {"error": {"message": "%s: %s" % (engine_name, answer.message or answer.kind),
+def chat_error(model, answer):
+    return {"error": {"message": "%s: %s" % (model, answer.message or answer.kind),
                       "type": answer.kind}}
 
 
-def make_handler(jobs, token, info):
+def make_handler(jobs, token):
+    registry = jobs.registry
+
     class Handler(BaseHTTPRequestHandler):
         server_version = "readalong-server/%d" % API_VERSION
 
@@ -400,7 +529,13 @@ def make_handler(jobs, token, info):
                 return
             parts, query = self.route()
             if parts == ["v1", "health"]:
-                return self.reply(200, dict(info, ok=True, api=API_VERSION))
+                return self.reply(200, {"name": "readalong-server", "ok": True, "api": API_VERSION,
+                                        "default": registry.default, "engines": registry.names()})
+            if parts == ["v1", "models"]:
+                return self.reply(200, {
+                    "object": "list", "default": registry.default,
+                    "data": [{"id": mid, "object": "model", "owned_by": name}
+                             for mid, name in registry.models()]})
             if len(parts) == 3 and parts[:2] == ["v1", "jobs"] and JOB_ID.match(parts[2]):
                 try:
                     after = int((query.get("after") or ["0"])[0])
@@ -433,6 +568,13 @@ def make_handler(jobs, token, info):
                 return self.reply(413, {"error": {"message": "Gói gửi lên rỗng hoặc quá lớn."}})
             try:
                 body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except ValueError as e:
+                return self.reply(400, {"error": {"message": "Gói gửi lên không hợp lệ: %s" % e}})
+            try:
+                model = registry.resolve(body.get("model") if isinstance(body, dict) else None)
+            except ValueError as e:
+                return self.reply(400, {"error": {"message": "Không dùng được model: %s." % e}})
+            try:
                 if chat:
                     system, user = chat_prompt(body)
                 else:
@@ -442,12 +584,11 @@ def make_handler(jobs, token, info):
             except (ValueError, KeyError, TypeError) as e:
                 return self.reply(400, {"error": {"message": "Gói gửi lên không hợp lệ: %s" % e}})
             if chat:
-                return self.chat(system, user)
+                return self.chat(system, user, model)
             self.reply(200, {"job_id": job["id"], "total": job["chain_obj"].total()})
 
-        def chat(self, system, user):
-            engine = jobs.engine
-            model = info.get("model") or engine.name
+        def chat(self, system, user, model):
+            engine = registry.get(model)
             box = {}
             done = threading.Event()
             gone = threading.Event()  # the reader hung up: skip the call if not started
@@ -463,14 +604,14 @@ def make_handler(jobs, token, info):
                     box["answer"] = engines.Answer(False, kind="error", message="engine crashed: %r" % e)
                 done.set()
 
-            log("chat -> %s (%d chars)" % (engine.name, len(system) + len(user)))
+            log("chat -> %s (%d chars)" % (model, len(system) + len(user)))
             threading.Thread(target=call, daemon=True).start()
             if done.wait(CHAT_HOLD):
                 answer = box["answer"]
                 if answer.ok:
                     return self.reply(200, chat_completion(answer.text, model))
                 log("chat failed (%s): %s" % (answer.kind, answer.message[:200]))
-                return self.reply(CHAT_STATUS.get(answer.kind, 502), chat_error(engine.name, answer))
+                return self.reply(CHAT_STATUS.get(answer.kind, 502), chat_error(model, answer))
             # Slow answer: commit to a 200 now and keep the line busy. JSON may
             # start with whitespace, so the spaces do not spoil the body. A late
             # failure can only be told in the body; the plugin reads its
@@ -491,7 +632,7 @@ def make_handler(jobs, token, info):
                     obj = chat_completion(answer.text, model)
                 else:
                     log("chat failed (%s): %s" % (answer.kind, answer.message[:200]))
-                    obj = chat_error(engine.name, answer)
+                    obj = chat_error(model, answer)
                 data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
                 self.wfile.write(b"%x\r\n%s\r\n0\r\n\r\n" % (len(data), data))
                 self.wfile.flush()
@@ -549,27 +690,45 @@ def ensure_token(args):
     return token
 
 
-def build_engine(args):
-    if args.engine == "claude":
-        return engines.ClaudeEngine(args.model, args.engine_arg)
-    if args.engine == "codex":
-        return engines.CodexEngine(args.model, args.engine_arg)
-    if args.engine == "openai":
-        if not args.base_url or not args.model:
-            sys.exit("--engine openai needs --base-url and --model")
-        key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
-        return engines.OpenAIEngine(args.base_url, args.model, key)
-    return engines.MockEngine(delay=args.mock_delay)
+def parse_provider(text):
+    """NAME=URL,ENV_VAR -> (name, url, env var)."""
+    m = re.match(r"^([^=]+)=(https?://[^,\s]+),([A-Za-z_][A-Za-z0-9_]*)$", text.strip())
+    if not m:
+        raise ValueError("--provider %r: expected NAME=URL,ENV_VAR" % text)
+    name, url, env = m.groups()
+    if not PROVIDER_NAME.fullmatch(name) or name in cli_engines():
+        raise ValueError("--provider %r: the name must be lowercase letters, digits, - or _ "
+                         "and not claude, codex or mock" % text)
+    return name, url.rstrip("/"), env
+
+
+def build_registry(args):
+    providers = {}
+    try:
+        for text in args.provider:
+            name, url, env = parse_provider(text)
+            if name in providers:
+                raise ValueError("--provider %s given twice" % name)
+            key = os.environ.get(env, "")
+            if not key:
+                raise ValueError("--provider %s: environment variable %s is empty" % (name, env))
+            providers[name] = (url, key)
+    except ValueError as e:
+        sys.exit(str(e))
+    try:
+        return Registry(args.default, providers, cli=cli_engines(args.mock_delay))
+    except ValueError as e:
+        sys.exit("--default %s: %s" % (args.default, e))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Ingest server for the readalong KOReader plugin.")
-    ap.add_argument("--engine", choices=["claude", "codex", "openai", "mock"], default="claude")
-    ap.add_argument("--model", default="", help="model name passed to the engine (default: the CLI's own)")
-    ap.add_argument("--engine-arg", action="append", default=[],
-                    help="extra argument for the claude/codex command line (repeatable)")
-    ap.add_argument("--base-url", default="", help="openai engine: API base URL")
-    ap.add_argument("--api-key-env", default="", help="openai engine: environment variable holding the key")
+    ap.add_argument("--default", default="claude",
+                    help='engine for requests that name none: "engine" or "engine:model", '
+                         "e.g. claude:sonnet, codex:gpt-6-luna, openrouter:<model> (default: claude)")
+    ap.add_argument("--provider", action="append", default=[], metavar="NAME=URL,ENV_VAR",
+                    help="an OpenAI-compatible API the plugin can pick as NAME:<model>, with its key "
+                         "in ENV_VAR (repeatable)")
     ap.add_argument("--parallel", type=int, default=1,
                     help="requests at once; above 1, new jobs use two passes (more tokens, much faster)")
     ap.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all, for the e-reader)")
@@ -581,22 +740,22 @@ def main(argv=None):
     ap.add_argument("--mock-delay", type=float, default=1.0, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
 
+    registry = build_registry(args)
     args.token = ensure_token(args)
-    engine = build_engine(args)
-    jobs = Jobs(os.path.join(args.data_dir, "jobs"), engine, parallel=args.parallel)
-    info = {"name": "readalong-server", "engine": engine.name, "model": getattr(engine, "model", "") or ""}
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(jobs, args.token, info))
+    jobs = Jobs(os.path.join(args.data_dir, "jobs"), registry, parallel=args.parallel)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(jobs, args.token))
     threading.Thread(target=jobs.run_forever, daemon=True).start()
 
     host = lan_address() if args.host in ("0.0.0.0", "") else args.host
-    log("readalong server: engine %s%s, %s" % (
-        engine.name, (" (%s)" % info["model"]) if info["model"] else "",
+    log("readalong server: engines %s, default %s, %s" % (
+        ", ".join(registry.names()), registry.default,
         "two passes, %d requests at once" % jobs.parallel if jobs.parallel > 1 else "one request at a time"))
     log("Địa chỉ nhập vào plugin: http://%s:%d" % (host, args.port))
     log("Hoặc dùng làm nhà cung cấp tùy chỉnh: địa chỉ http://%s:%d/v1, API key là mã truy cập"
         % (host, args.port))
     if args.token:
         log("Mã truy cập nhập vào plugin: %s" % args.token)
+    log("Chọn model trong plugin dạng engine:model, ví dụ claude:sonnet (Cài đặt → Chọn model từ danh sách)")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

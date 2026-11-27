@@ -124,6 +124,11 @@ do
     eq(Provider.parse(raw{ code = 200, body = '{"error":{"message":"x","type":"auth"}}' }).kind, "auth", "parse late auth")
     eq(Provider.parse(raw{ code = 200, body = '{"error":{"message":"x","type":"error"}}' }).kind, "transient", "parse late error")
     eq(Provider.parse(raw{ code = 200, body = '{"error":"upstream down"}' }).kind, "transient", "parse 200 error string")
+    local ml = Provider.parseModels(raw{ code = 200, body = '{"data":[{"id":"b"},{"id":"a"},{"id":"b"},{"x":1}]}' })
+    check(ml.ok and #ml.ids == 2 and ml.ids[1] == "b" and ml.ids[2] == "a", "models: order kept, duplicates dropped")
+    eq(Provider.parseModels(raw{ code = 401, body = '{"error":{"message":"bad key"}}' }).kind, "auth", "models: 401")
+    eq(Provider.parseModels(raw{ code = 200, body = '{"data":[]}' }).kind, "bad_response", "models: empty list")
+    eq(Provider.parseModels(raw{ network_error = "x" }).kind, "network", "models: no network")
 
     settings_data = { base_url = "https://example.test/v1/", model = "m1", api_key = "k", preset = "custom" }
     local req = Provider.buildRequest(Settings, { { role = "user", content = "hi" } }, { json = true })
@@ -1025,7 +1030,7 @@ do
     Provider.perform = function(req)
         if req.url:sub(1, #py_remote.base) == py_remote.base
             or req.url:sub(1, #py_remote2.base) == py_remote2.base then
-            remote_requests[#remote_requests + 1] = { method = req.method or "POST", url = req.url }
+            remote_requests[#remote_requests + 1] = { method = req.method or "POST", url = req.url, body = req.body }
             return py_remote.http(req.method or "POST", req.url, json.encode(req.headers), req.body)
         end
         api_calls = api_calls + 1
@@ -1115,6 +1120,7 @@ do
     eq(plugin.ingest.state, "quota", "remote: the API provider is stuck on a rate limit")
 
     -- 10a. No server yet: the button asks for one, then checks it and asks to send.
+    settings_data.remote_model = "mock:x"
     plugin:ingestDialog()
     local start = button(shown[#shown], "Nạp ngoài (máy chủ riêng)…")
     check(start ~= nil, "remote: ingest dialog offers external ingest")
@@ -1128,7 +1134,7 @@ do
     local confirm = shown[#shown]
     eq(confirm.kind, "confirmbox", "remote: confirmation after the health check")
     check(confirm.text:find("Gửi 3 chương", 1, true) ~= nil, "remote: counts pending chapters")
-    check(confirm.text:find("mock (m)", 1, true) ~= nil, "remote: names the server's engine")
+    check(confirm.text:find("mock:x", 1, true) ~= nil, "remote: names the chosen model")
     check(confirm.text:find("phần chưa đọc", 1, true) ~= nil, "remote: warns that unread text is sent")
     confirm.ok_callback()
     -- While chapters are prepared and uploaded, no button restarts the API queue.
@@ -1363,6 +1369,90 @@ do
     check(closed_new >= 1, "remote2: payoff for a setup the server found")
     eq(Store.getRemoteJob(H), nil, "remote2: job finished")
     settings_data.remote_url = seq_url
+
+    local job_posts = {}
+    for _, r in ipairs(remote_requests) do
+        if r.method == "POST" and r.url:find("/v1/jobs", 1, true) then job_posts[#job_posts + 1] = json.decode(r.body) end
+    end
+    check(#job_posts >= 1, "remote: jobs were posted")
+    eq(job_posts[1].model, "mock:x", "remote: the job carries the chosen model")
+
+    -- 10c. Model pickers: the provider's list (filtered when long) and the server's.
+    local inner = Provider.perform
+    local list_reqs = {}
+    Provider.perform = function(req)
+        if req.url == "http://api.test/v1/models" then
+            list_reqs[#list_reqs + 1] = req
+            local data = {}
+            for i = 1, 45 do data[i] = { id = string.format("vendor/model-%02d", i) } end
+            data[46] = { id = "special/Pick-me:free" }
+            return json.encode{ code = 200, body = json.encode{ object = "list", data = data } }
+        end
+        if req.url == py_remote.base .. "/v1/models" then
+            list_reqs[#list_reqs + 1] = req
+            return json.encode{ code = 200, body = json.encode{ object = "list", default = "claude:sonnet",
+                data = { { id = "claude:opus" }, { id = "codex:gpt-6-luna" } } } }
+        end
+        return inner(req)
+    end
+    settings_data.api_key = "k"
+    plugin:pickProviderModel()
+    runUntil(clock + 2)
+    eq(list_reqs[1].method, "GET", "models: GET")
+    eq(list_reqs[1].headers.Authorization, "Bearer k", "models: sent with the API key")
+    local filter = shown[#shown]
+    eq(filter.kind, "inputdialog", "models: a long list asks for a filter first")
+    filter.getInputText = function() return " pick " end
+    button(filter, "Lọc").callback()
+    local list = shown[#shown]
+    eq(list.kind, "menu", "models: list shown")
+    eq(#list.item_table, 1, "models: filter ignores case")
+    list.item_table[1].callback()
+    eq(settings_data.model, "special/Pick-me:free", "models: picked model saved")
+
+    settings_data.remote_model = "codex:gpt-6-luna"
+    plugin:pickRemoteModel()
+    runUntil(clock + 2)
+    eq(list_reqs[2].headers.Authorization, "Bearer tok", "models: server asked with its token")
+    list = shown[#shown]
+    eq(list.kind, "menu", "server models: list shown without a filter")
+    eq(#list.item_table, 4, "server models: default, two models, manual")
+    eq(list.item_table[1].text, "Mặc định của máy chủ (claude:sonnet)", "server models: default first")
+    check(list.item_table[3].bold and not list.item_table[2].bold, "server models: current one marked")
+    eq(list.item_table[4].text, "Nhập tay…", "server models: manual entry last")
+    list.item_table[2].callback()
+    eq(settings_data.remote_model, "claude:opus", "server models: picked")
+    list.item_table[1].callback()
+    eq(settings_data.remote_model, "", "server models: default saved as empty")
+    list.item_table[4].callback()
+    eq(shown[#shown].kind, "inputdialog", "server models: manual entry asks for a name")
+
+    -- A server from before engine choice: no model list, health says API 1.
+    Provider.perform = function(req)
+        if req.url == py_remote.base .. "/v1/models" then
+            return json.encode{ code = 404, body = '{"error":{"message":"not found"}}' }
+        end
+        if req.url == py_remote.base .. "/v1/health" then
+            return json.encode{ code = 200, body = json.encode{ name = "readalong-server", ok = true, api = 1 } }
+        end
+        return inner(req)
+    end
+    plugin:pickRemoteModel()
+    runUntil(clock + 2)
+    check(shown[#shown].kind == "infomessage" and shown[#shown].text:find("bản cũ", 1, true) ~= nil,
+        "server models: an old server is named as such")
+    local old_ok, old_msg
+    Remote.check(py_remote.base, "tok", function(ok, msg) old_ok, old_msg = ok, msg end)
+    runUntil(clock + 2)
+    check(old_ok == false and old_msg == Remote.TOO_OLD, "remote: health of an API 1 server is refused")
+    Provider.perform = inner
+    settings_data.base_url = "http://down.test/v1"
+    plugin:pickProviderModel()
+    runUntil(clock + 2)
+    check(shown[#shown].kind == "infomessage"
+        and shown[#shown].text:find("Không lấy được danh sách model", 1, true) ~= nil, "models: failure shown")
+    settings_data.base_url, settings_data.model = "http://api.test/v1", "m1"
+    Provider.perform = inner
 
     plugin:onCloseDocument()
     check(plugin.remote == nil, "remote: closed with the book")

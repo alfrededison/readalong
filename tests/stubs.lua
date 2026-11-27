@@ -124,7 +124,7 @@ function installUiStubs()
             end
             return o end }
     end
-    for _, name in ipairs{ "buttondialog", "confirmbox", "infomessage", "inputdialog",
+    for _, name in ipairs{ "buttondialog", "confirmbox", "infomessage", "inputdialog", "menu",
                            "multiinputdialog", "notification", "textviewer" } do
         package.loaded["ui/widget/" .. name] = widget(name)
     end

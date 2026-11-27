@@ -41,6 +41,44 @@ function Provider.buildRequest(settings, messages, opts)
     }
 end
 
+-- GET <base_url>/models, for the model picker.
+function Provider.buildModelsRequest(settings)
+    local headers = { ["Accept"] = "application/json" }
+    local key = settings:get("api_key")
+    if key and key ~= "" then
+        headers["Authorization"] = "Bearer " .. key
+    end
+    return { url = settings:get("base_url"):gsub("/+$", "") .. "/models", method = "GET", headers = headers }
+end
+
+-- Model ids of an OpenAI-style model list ({data = {{id = ...}, ...}}), in
+-- the order given: a provider puts the newest or the best first.
+function Provider.modelIds(data)
+    local ids, seen = {}, {}
+    if type(data) == "table" and type(data.data) == "table" then
+        for _, m in ipairs(data.data) do
+            if type(m) == "table" and type(m.id) == "string" and m.id ~= "" and not seen[m.id] then
+                seen[m.id] = true
+                ids[#ids + 1] = m.id
+            end
+        end
+    end
+    return ids
+end
+
+--[[ Outcome of buildModelsRequest: { ok, ids } or a parse() failure. ]]
+function Provider.parseModels(raw)
+    local res = JsonUtil.decode(raw)
+    if type(res) ~= "table" or tonumber(res.code) ~= 200 then
+        return Provider.parse(raw)
+    end
+    local ids = Provider.modelIds(JsonUtil.decode(res.body))
+    if #ids == 0 then
+        return { ok = false, kind = "bad_response", message = "Nhà cung cấp không trả danh sách model." }
+    end
+    return { ok = true, ids = ids }
+end
+
 -- Runs in the subprocess (or inline in blocking mode). Never throws.
 function Provider.perform(req)
     local ok, out = pcall(function()

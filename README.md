@@ -16,7 +16,7 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
 2. Khởi động lại KOReader, mở một cuốn EPUB hoặc PDF.
 3. Menu trên cùng → tab đầu tiên → **Đọc cùng AI** (mục trên cùng) → **Cài đặt**:
    - **Chọn nhà cung cấp** (Gemini, OpenRouter, Claude, OpenAI, DeepSeek, Ollama, hoặc tùy chỉnh).
-   - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần.
+   - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần. Hoặc **Chọn model từ danh sách**: plugin lấy danh sách model của nhà cung cấp (danh sách dài như của OpenRouter thì hỏi chuỗi lọc trước).
    - **Thử kết nối**.
 4. Quay lại menu, tích **Dùng cho sách này**. Từ cuốn sau, plugin sẽ tự hỏi khi mở sách mới.
 
@@ -43,13 +43,16 @@ Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã 
 1. Trên máy tính (Python 3, không cần cài thêm thư viện):
 
    ```
-   python3 server/readalong_server.py --engine claude --model sonnet
-   python3 server/readalong_server.py --engine codex
+   python3 server/readalong_server.py --default claude:sonnet
+   python3 server/readalong_server.py --default claude:sonnet \
+       --provider openrouter=https://openrouter.ai/api/v1,OPENROUTER_API_KEY
    ```
 
-   - `claude`: cần Claude Code đã đăng nhập. `--model` nhận `haiku`, `sonnet`, `opus` hoặc tên model đầy đủ.
-   - `codex`: cần Codex CLI đã đăng nhập. Máy chủ bỏ qua `~/.codex/config.toml`. Nếu không truyền `--model`, Codex dùng model mặc định của tài khoản ChatGPT.
-   - `openai`: `--base-url`, `--model`, `--api-key-env TÊN_BIẾN_MÔI_TRƯỜNG`. Dùng khi đặt máy chủ trên mạng với API key.
+   Một máy chủ chạy được nhiều engine; plugin chọn engine và model cho từng việc theo dạng `engine:model`:
+   - `claude:<model>`: Claude Code đã đăng nhập (gói Claude). Danh sách gồm `fable`, `opus`, `sonnet`, `haiku`; nhập tay được tên model đầy đủ.
+   - `codex:<model>`: Codex CLI đã đăng nhập (tài khoản ChatGPT). Danh sách lấy từ `codex debug models`; chỉ ghi `codex` thì dùng model mặc định của tài khoản. Máy chủ bỏ qua `~/.codex/config.toml`.
+   - `<tên>:<model>`: một API OpenAI-compatible bất kỳ (OpenRouter, Gemini, DeepSeek…), khai báo bằng `--provider TÊN=ĐỊA_CHỈ,BIẾN_MÔI_TRƯỜNG_CHỨA_KEY` (lặp lại được). Key nằm trên máy tính, plugin không cần biết. Danh sách lấy từ `GET /models` của nhà cung cấp.
+   - `--default`: lựa chọn khi plugin không chọn (mặc định `claude`).
    - `--parallel N` (mặc định 1): gửi tối đa N request cùng lúc, kể cả của nhiều sách. Với N lớn hơn 1, sách gửi tới sau đó được nạp theo hai lượt:
      - lượt 1 đọc từng phần độc lập (tóm tắt, nhân vật, chỗ cài cắm);
      - lượt 2 đọc lại từng phần kèm mọi chỗ cài cắm phía trước để tìm lời giải; một chỗ được giải ở nhiều nơi thì giữ nơi sớm nhất.
@@ -57,7 +60,7 @@ Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã 
      Nhanh hơn nhiều với sách dài, nhưng text sách được gửi hai lần nên tốn khoảng gấp đôi token đầu vào. Tóm tắt cũng không có tóm tắt chương trước làm bối cảnh, nên có thể kém liền mạch hơn một chút. Việc nạp đang dở vẫn chạy tiếp theo cách cũ.
 
    Khi khởi động, máy chủ in địa chỉ và mã truy cập để nhập vào plugin, ví dụ `http://192.168.1.5:8787`. Không truyền `--token` thì máy chủ tự tạo một mã ngẫu nhiên và giữ nguyên qua các lần chạy (trong `~/.readalong-server/token`). Việc nạp được lưu trong `~/.readalong-server`, nên tắt máy chủ rồi chạy lại thì nó làm tiếp.
-2. Trong plugin: **Cài đặt** → **Máy chủ nạp ngoài**, nhập địa chỉ và mã, bấm **Thử**.
+2. Trong plugin: **Cài đặt** → **Máy chủ nạp ngoài**, nhập địa chỉ và mã, bấm **Thử**. Rồi **Model nạp ngoài** để chọn từ danh sách của máy chủ (hoặc giữ mặc định của máy chủ, hoặc nhập tay).
 3. Mở sách → **Trạng thái nạp sách** → **Nạp ngoài (máy chủ riêng)…** → **Gửi**.
 
 Plugin tự cắt chương và lấy text như khi nạp qua API, rồi gửi cả phần chưa đọc lên máy chủ. Dữ liệu nhận về vẫn được lọc theo vị trí đọc như bình thường. Kết quả về dần mỗi lần plugin hỏi máy chủ, khoảng một phút một lần khi sách đang mở. Đóng sách hay tắt máy đọc giữa chừng cũng được, mở sách lại là plugin hỏi tiếp.
@@ -68,15 +71,14 @@ Plugin tự cắt chương và lấy text như khi nạp qua API, rồi gửi c�
 
 ### Dùng máy chủ riêng làm nhà cung cấp tùy chỉnh
 
-Muốn nhắc lại và mọi tính năng khác cũng chạy bằng Claude Code hoặc Codex: **Cài đặt** → **Chọn nhà cung cấp** → **Tùy chỉnh (OpenAI-compatible)**, địa chỉ `http://<địa chỉ máy chủ>:8787/v1`, API key là mã truy cập của máy chủ. Máy chủ nhận `POST /v1/chat/completions` và trả lời bằng engine nó đang chạy.
+Muốn nhắc lại và mọi tính năng khác cũng chạy bằng Claude Code hoặc Codex: **Cài đặt** → **Chọn nhà cung cấp** → **Tùy chỉnh (OpenAI-compatible)**, địa chỉ `http://<địa chỉ máy chủ>:8787/v1`, API key là mã truy cập của máy chủ. Rồi **Chọn model từ danh sách**: danh sách hiện các lựa chọn `engine:model` của máy chủ, ví dụ `claude:sonnet`, `codex:gpt-6-luna`.
 
-- Tên model trong plugin bị bỏ qua, máy chủ dùng `--model` của nó.
 - Mỗi lần gọi phải khởi động CLI, nên chậm hơn gọi API (vài giây cho một câu ngắn, lâu hơn nhiều cho một chương). Câu trả lời chưa xong sau 20 giây thì máy chủ gửi dần khoảng trắng để KOReader không ngắt kết nối.
 - Request này dùng chung giới hạn `--parallel` với việc nạp ngoài: với mặc định 1, nhắc lại phải chờ chương đang nạp xong.
 - Nên bật **Gọi mạng trong tiến trình con**, nếu không màn hình đơ trong lúc chờ.
 - Máy tính phải bật và cùng mạng thì máy đọc mới dùng được.
 
-Gói Claude và ChatGPT chỉ dành cho bạn dùng: đừng mở máy chủ ra internet hay cho người khác dùng chung, và giữ kín mã truy cập. Máy chủ và plugin nói chuyện bằng HTTP thường, không mã hóa, nên chỉ dùng trong mạng nhà. Codex ở chế độ chỉ đọc vẫn đọc được file trên máy chạy máy chủ, nên chỉ gửi sách bạn tin tưởng khi dùng `--engine codex`.
+Gói Claude và ChatGPT chỉ dành cho bạn dùng: đừng mở máy chủ ra internet hay cho người khác dùng chung, và giữ kín mã truy cập. Máy chủ và plugin nói chuyện bằng HTTP thường, không mã hóa, nên chỉ dùng trong mạng nhà. Codex ở chế độ chỉ đọc vẫn đọc được file trên máy chạy máy chủ, nên chỉ gửi sách bạn tin tưởng khi dùng `codex`.
 
 Mọi nhà cung cấp đều được gọi qua chuẩn OpenAI-compatible (`/chat/completions`). Tên model mặc định trong các preset có thể đã cũ; hãy kiểm tra trang của nhà cung cấp.
 

@@ -67,6 +67,13 @@ class CliEngine:
 class ClaudeEngine(CliEngine):
     """Claude Code in print mode, signed in with the user's Claude plan."""
     name = "claude"
+    # Claude Code has no command that lists models; these aliases follow the
+    # latest model of each family.
+    ALIASES = ["fable", "opus", "sonnet", "haiku"]
+
+    @staticmethod
+    def list_models():
+        return list(ClaudeEngine.ALIASES) if shutil.which("claude") else []
 
     def ask(self, system, user):
         def cmd(_workdir):
@@ -97,8 +104,27 @@ class ClaudeEngine(CliEngine):
 class CodexEngine(CliEngine):
     """Codex CLI (codex exec), signed in with the user's ChatGPT account.
     The user's config.toml is skipped: its model or MCP servers may not suit
-    a ChatGPT sign-in (pass --model, or -c settings via --engine-arg)."""
+    a ChatGPT sign-in."""
     name = "codex"
+
+    @staticmethod
+    def list_models():
+        """Slugs the account's model picker shows, best first, from the
+        catalog `codex debug models` prints."""
+        if not shutil.which("codex"):
+            return []
+        workdir = tempfile.mkdtemp(prefix="readalong-")
+        try:
+            proc = subprocess.run(["codex", "debug", "models"], cwd=workdir, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+            data = json.loads(proc.stdout.decode("utf-8", "replace"))
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        models = data.get("models") if isinstance(data, dict) else data
+        listed = [m for m in models or [] if isinstance(m, dict) and m.get("visibility") == "list"
+                  and isinstance(m.get("slug"), str)]
+        listed.sort(key=lambda m: m.get("priority") if isinstance(m.get("priority"), (int, float)) else 1e9)
+        return [m["slug"] for m in listed]
 
     def ask(self, system, user):
         def cmd(workdir):
@@ -136,6 +162,18 @@ class OpenAIEngine:
         self.model = model
         self.api_key = api_key
         self.json_mode = json_mode
+
+    def list_models(self):
+        """Model ids from GET <base>/models. Raises on any failure."""
+        req = urllib.request.Request(self.base_url + "/models")
+        if self.api_key:
+            req.add_header("Authorization", "Bearer " + self.api_key)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise ValueError("no model list in the answer")
+        return [m["id"] for m in items if isinstance(m, dict) and isinstance(m.get("id"), str)]
 
     def ask(self, system, user):
         payload = {"model": self.model,
@@ -183,8 +221,9 @@ class MockEngine:
     line ~60% into the part and a payoff for the first open thread."""
     name = "mock"
 
-    def __init__(self, delay=0.0):
+    def __init__(self, delay=0.0, model=""):
         self.delay = delay
+        self.model = model
         self.calls = []
         self.script = []  # optional queued Answers, consumed before the default
 

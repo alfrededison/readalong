@@ -112,6 +112,10 @@ end
 
 --[[ Ask a server who it is. callback(true, info) with info = {engine, model},
 or callback(false, message). ]]
+-- Servers before engine choice (API 1) ignore the model and have no model list.
+Remote.MIN_API = 2
+Remote.TOO_OLD = "Máy chủ nạp ngoài là bản cũ, chưa cho chọn model. Hãy cập nhật server/readalong_server.py rồi chạy lại."
+
 function Remote.check(url, token, callback)
     if Remote.baseUrl(url) == "" then
         callback(false, "Chưa nhập địa chỉ máy chủ.")
@@ -119,6 +123,10 @@ function Remote.check(url, token, callback)
     end
     return call(Remote.request("GET", url, "/v1/health", nil, token), function(res)
         if res.ok and res.data.name == "readalong-server" then
+            if (tonumber(res.data.api) or 1) < Remote.MIN_API then
+                callback(false, Remote.TOO_OLD)
+                return
+            end
             callback(true, res.data)
         elseif res.ok then
             callback(false, "Địa chỉ này trả lời nhưng không phải máy chủ nạp ngoài của plugin.")
@@ -126,6 +134,25 @@ function Remote.check(url, token, callback)
             callback(false, Remote.describe(res))
         end
     end)
+end
+
+--[[ The server's models: callback(true, ids, default) or callback(false, message). ]]
+function Remote.models(callback)
+    return call(Remote.request("GET", Settings:get("remote_url"), "/v1/models"), function(res)
+        if not res.ok then
+            callback(false, res.kind == "gone" and Remote.TOO_OLD or Remote.describe(res))
+            return
+        end
+        callback(true, Provider.modelIds(res.data), type(res.data.default) == "string" and res.data.default or "")
+    end)
+end
+
+-- What the server will run: the chosen model, else its default from info.
+function Remote.modelName(info)
+    local model = Settings:get("remote_model") or ""
+    if model ~= "" then return model end
+    local default = type(info) == "table" and type(info.default) == "string" and info.default or "?"
+    return default .. " (mặc định của máy chủ)"
 end
 
 function Remote:job()
@@ -226,6 +253,7 @@ function Remote:upload(url, items, max_bytes, finish)
         client_key = string.format("%s-%d-%d", hash, os.time(), math.random(1, 1000000)),
         book = { hash = hash, title = self.plugin:bookTitle() },
         language = Settings:get("language"),
+        model = Settings:get("remote_model"),
         chapters = items,
         open_threads = open_threads,
         done = done_list,

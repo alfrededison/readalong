@@ -16,7 +16,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "server"))
@@ -173,9 +173,8 @@ class ServerBase(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.engine = engines.MockEngine()
-        self.jobs = readalong_server.Jobs(self.dir, self.engine)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), readalong_server.make_handler(
-            self.jobs, "secret", {"name": "readalong-server", "engine": "mock", "model": ""}))
+        self.jobs = readalong_server.Jobs(self.dir, readalong_server.Registry.single(self.engine))
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), readalong_server.make_handler(self.jobs, "secret"))
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         self.base = "http://127.0.0.1:%d" % self.httpd.server_address[1]
 
@@ -201,7 +200,7 @@ class ServerTests(ServerBase):
     def test_job_lifecycle(self):
         self.assertEqual(self.http("GET", "/v1/health", token="wrong")[0], 401)
         code, info = self.http("GET", "/v1/health")
-        self.assertEqual((code, info["name"], info["engine"]), (200, "readalong-server", "mock"))
+        self.assertEqual((code, info["name"], info["default"], info["api"]), (200, "readalong-server", "mock", 2))
         body = spec([{"idx": 1, "title": "A", "parts": ["Một dòng có đủ tám chữ để làm trích dẫn nhé."]},
                      {"idx": 2, "title": "B", "parts": ["x"]}], client_key="k1")
         code, created = self.http("POST", "/v1/jobs", body)
@@ -217,7 +216,7 @@ class ServerTests(ServerBase):
         view = self.http("GET", "/v1/jobs/%s?after=1" % jid)[1]
         self.assertEqual((view["status"], view["finished"], [r["seq"] for r in view["results"]]), ("done", 2, [2]))
         # Survives a restart.
-        again = readalong_server.Jobs(self.dir, self.engine)
+        again = readalong_server.Jobs(self.dir, readalong_server.Registry.single(self.engine))
         self.assertEqual(again.view(jid, 0)["finished"], 2)
         self.assertTrue(self.http("DELETE", "/v1/jobs/%s" % jid)[1]["ok"])
         self.assertEqual(self.http("GET", "/v1/jobs/%s" % jid)[0], 404)
@@ -232,10 +231,15 @@ class ServerTests(ServerBase):
         self.assertEqual(self.http("POST", "/v1/jobs", spec([]), ctype="application/json; charset=utf-8")[0], 200)
         code, created = self.http("POST", "/v1/jobs", spec([]))
         self.assertEqual(self.http("GET", "/v1/jobs/%s" % created["job_id"])[1]["status"], "done")
+        code, out = self.http("POST", "/v1/jobs", spec([], model="nope:x"))
+        self.assertEqual(code, 400)
+        self.assertTrue(out["error"]["message"].startswith("Không dùng được model"), out)
+        self.assertEqual(self.http("GET", "/v1/models"), (200, {"object": "list", "default": "mock", "data": []}))
+        self.assertEqual(self.http("GET", "/v1/models", token="wrong")[0], 401)
 
     def test_rate_limit_waits_and_auth_stops(self):
         clock = [1000.0]
-        jobs = readalong_server.Jobs(tempfile.mkdtemp(), self.engine, clock=lambda: clock[0])
+        jobs = readalong_server.Jobs(tempfile.mkdtemp(), readalong_server.Registry.single(self.engine), clock=lambda: clock[0])
         job = jobs.create(spec([{"idx": 1, "title": "A", "parts": ["p"]}]))
         self.engine.script = [engines.Answer(False, kind="rate", message="usage limit reached")]
         self.assertTrue(jobs.step())
@@ -248,7 +252,7 @@ class ServerTests(ServerBase):
         self.assertEqual(jobs.view(job["id"], 0)["status"], "error")
         self.assertFalse(jobs.step())
         # A restart retries a job stuck on an engine error.
-        again = readalong_server.Jobs(jobs.dir, self.engine, clock=lambda: clock[0])
+        again = readalong_server.Jobs(jobs.dir, readalong_server.Registry.single(self.engine), clock=lambda: clock[0])
         self.assertEqual(again.view(job["id"], 0)["status"], "queued")
         self.assertTrue(again.step())
         self.assertEqual(again.view(job["id"], 0)["status"], "done")
@@ -275,9 +279,9 @@ class ChatTests(ServerBase):
     def test_answers_like_openai(self):
         self.engine.script = [engines.Answer(True, "Tóm tắt.")]
         code, out = self.http("POST", "/v1/chat/completions", {
-            "model": "ignored", "response_format": {"type": "json_object"},
+            "model": "mock", "response_format": {"type": "json_object"},
             "messages": [{"role": "system", "content": "hệ"}, {"role": "user", "content": "hỏi"}]})
-        self.assertEqual(code, 200)
+        self.assertEqual((code, out["model"]), (200, "mock"))
         self.assertEqual(out["choices"][0]["message"], {"role": "assistant", "content": "Tóm tắt."})
         self.assertEqual(self.engine.calls[-1], ("hệ", "hỏi"))
         # Base URL without /v1, content as parts, several turns.
@@ -295,6 +299,9 @@ class ChatTests(ServerBase):
             self.engine.script = [engines.Answer(False, kind=kind, message="boom")]
             code, out = self.http("POST", "/v1/chat/completions", msgs)
             self.assertEqual((code, out["error"]["message"]), (status, "mock: boom"))
+        code, out = self.http("POST", "/v1/chat/completions", dict(msgs, model="nope"))
+        self.assertEqual(code, 400)
+        self.assertIn('engine "nope"', out["error"]["message"])
         for bad in ({}, {"messages": []}, {"messages": [{"role": "system", "content": "s"}]}, {"messages": ["x"]}):
             self.assertEqual(self.http("POST", "/v1/chat/completions", bad)[0], 400, bad)
 
@@ -346,6 +353,161 @@ class ChatTests(ServerBase):
         self.assertEqual(self.engine.calls, [])
 
 
+class RegistryTests(unittest.TestCase):
+    """Choosing an engine and model per request ("engine:model")."""
+
+    def registry(self, default="claude:sonnet", **kw):
+        made = []
+
+        def factory(model):
+            made.append(engines.MockEngine(model=model))
+            return made[-1]
+        cli = {"claude": (factory, lambda: ["opus", "sonnet"]), "codex": (factory, lambda: ["gpt-6-luna"]),
+               "mock": (factory, None)}
+        return readalong_server.Registry(default, cli=cli, **kw), made
+
+    def test_resolve(self):
+        r, _ = self.registry(providers={"openrouter": ("http://x", "k")})
+        self.assertEqual(r.names(), ["claude", "codex", "openrouter"], "mock stays hidden")
+        self.assertEqual(r.resolve(""), "claude:sonnet")
+        self.assertEqual(r.resolve(None), "claude:sonnet")
+        self.assertEqual(r.resolve(" codex "), "codex")
+        self.assertEqual(r.resolve("claude:sonnet\n"), "claude:sonnet", "outer whitespace dropped, not passed on")
+        self.assertIsNone(readalong_server.MODEL_NAME.fullmatch("sonnet\n"))
+        self.assertEqual(r.resolve("openrouter:nvidia/x-1.5:free"), "openrouter:nvidia/x-1.5:free")
+        for bad in ("nope", "nope:x", "claude:-x", "claude:--dangerously-skip-permissions", "claude:a b",
+                    "claude:sonnet\nx", "claude:a\tb",
+                    "openrouter", "openrouter:", "claude:" + "x" * 101):
+            with self.assertRaises(ValueError, msg=bad):
+                r.resolve(bad)
+        with self.assertRaises(ValueError) as e:
+            r.resolve("x:y")
+        self.assertIn("claude, codex, openrouter", str(e.exception))
+        with self.assertRaises(ValueError):
+            self.registry(default="nope")
+
+    def test_get_passes_the_model_and_caches(self):
+        r, made = self.registry(providers={"or": ("http://127.0.0.1:1", "k")})
+        opus = r.get("claude:opus")
+        self.assertEqual(opus.model, "opus")
+        self.assertIs(r.get("claude:opus"), opus)
+        self.assertEqual(r.get("").model, "sonnet")
+        self.assertEqual(len(made), 2)
+        api = r.get("or:m")
+        self.assertIsInstance(api, engines.OpenAIEngine)
+        self.assertEqual((api.base_url, api.model, api.api_key), ("http://127.0.0.1:1", "m", "k"))
+
+    def test_models_from_every_engine(self):
+        class Models(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                ok = self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer k"
+                body = json.dumps({"data": [{"id": "a/b:free"}, {"id": "-bad"}, {"x": 1}]} if ok else {}).encode()
+                self.send_response(200 if ok else 401)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Models)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        clock = [0]
+        r, _ = self.registry(clock=lambda: clock[0], providers={
+            "api": ("http://127.0.0.1:%d/v1" % httpd.server_address[1], "k"),
+            "down": ("http://127.0.0.1:1", "k")})
+        self.assertEqual(r.models(), [("claude:opus", "claude"), ("claude:sonnet", "claude"),
+                                      ("codex:gpt-6-luna", "codex"), ("api:a/b:free", "api")],
+                         "bad ids dropped, an unreachable provider skipped")
+        r.cli["codex"] = (r.cli["codex"][0], lambda: ["gpt-7"])
+        self.assertIn(("codex:gpt-6-luna", "codex"), r.models(), "cached")
+        clock[0] += readalong_server.MODELS_TTL + 1
+        self.assertIn(("codex:gpt-7", "codex"), r.models(), "refreshed after the TTL")
+
+    def test_failed_lookup_is_reused_briefly_and_shared(self):
+        clock, calls = [0], []
+        release = threading.Event()
+
+        def slow():
+            calls.append("ok")
+            release.wait(5)
+            return ["gpt-6-luna"]
+
+        def broken():
+            calls.append("broken")
+            raise RuntimeError("codex not signed in")
+        r, _ = self.registry(clock=lambda: clock[0])
+        r.cli["claude"] = (r.cli["claude"][0], broken)
+        r.cli["codex"] = (r.cli["codex"][0], slow)
+        # Two requests at once: one lookup per engine, both get its answer.
+        out = []
+        threads = [threading.Thread(target=lambda: out.append(r.models())) for _ in range(2)]
+        for t in threads:
+            t.start()
+        time.sleep(0.2)
+        release.set()
+        for t in threads:
+            t.join(5)
+        self.assertEqual(out, [[("codex:gpt-6-luna", "codex")]] * 2)
+        self.assertEqual(sorted(calls), ["broken", "ok"])
+        clock[0] += readalong_server.MODELS_FAIL_TTL - 1
+        r.models()
+        self.assertEqual(len(calls), 2, "a failure is not retried at once")
+        clock[0] += 2
+        r.models()
+        self.assertEqual(sorted(calls), ["broken", "broken", "ok"], "retried after MODELS_FAIL_TTL; good lists kept")
+
+    def test_jobs_run_their_own_model(self):
+        r, made = self.registry(providers={"or": ("http://127.0.0.1:1", "k")})
+        d = tempfile.mkdtemp()
+        jobs = readalong_server.Jobs(d, r)
+        one = spec([{"idx": 1, "title": "A", "parts": ["p"]}])
+        job = jobs.create(dict(one, model="codex:gpt-6-luna"))
+        self.assertEqual(job["model"], "codex:gpt-6-luna")
+        self.assertTrue(jobs.step())
+        self.assertEqual((made[-1].model, len(made[-1].calls)), ("gpt-6-luna", 1))
+        self.assertEqual(jobs.create(one)["model"], "claude:sonnet", "no model: the default, pinned")
+        with self.assertRaises(ValueError):
+            jobs.create(dict(one, model="nope"))
+        gone = jobs.create(dict(one, model="or:m"))
+        # Restarted with another default and without that provider.
+        r2, made2 = self.registry(default="claude:haiku")
+        again = readalong_server.Jobs(d, r2)
+        self.assertEqual(again.jobs[job["id"]]["model"], "codex:gpt-6-luna")
+        while again.step():
+            pass
+        self.assertEqual([e.model for e in made2], ["sonnet"], "each job keeps its model")
+        self.assertEqual(again.view(gone["id"], 0)["status"], "error")
+        self.assertIn('"or"', again.jobs[gone["id"]]["message"])
+        # A job saved before models existed runs the default.
+        old = again.jobs[job["id"]]
+        old.pop("model")
+        old["status"] = "queued"
+        old["chain_obj"] = chain.Chain(one)
+        self.assertTrue(again.step())
+        self.assertEqual(made2[-1].model, "haiku")
+
+    def test_command_line(self):
+        import argparse
+
+        self.addCleanup(os.environ.pop, "RA_TEST_KEY", None)
+
+        def build(*providers, default="claude", env=None):
+            os.environ.update(env or {})
+            return readalong_server.build_registry(argparse.Namespace(
+                provider=list(providers), default=default, mock_delay=0))
+        r = build("or=https://openrouter.ai/api/v1/,RA_TEST_KEY", default="or:x/y", env={"RA_TEST_KEY": "k"})
+        self.assertEqual((r.default, r.providers["or"]), ("or:x/y", ("https://openrouter.ai/api/v1", "k")))
+        for bad in (("or",), ("or=ftp://x,RA_TEST_KEY",), ("claude=https://x,RA_TEST_KEY",),
+                    ("OR=https://x,RA_TEST_KEY",), ("or=https://x,RA_TEST_UNSET",),
+                    ("or=https://x,RA_TEST_KEY", "or=https://y,RA_TEST_KEY")):
+            with self.assertRaises(SystemExit, msg=bad):
+                build(*bad)
+        with self.assertRaises(SystemExit):
+            build(default="or:x")
+
+
 class TokenTests(unittest.TestCase):
     def args(self, host, token=""):
         import argparse
@@ -365,7 +527,7 @@ class RetryTests(unittest.TestCase):
     def setUp(self):
         self.clock = [1000.0]
         self.engine = engines.MockEngine()
-        self.jobs = readalong_server.Jobs(tempfile.mkdtemp(), self.engine, clock=lambda: self.clock[0])
+        self.jobs = readalong_server.Jobs(tempfile.mkdtemp(), readalong_server.Registry.single(self.engine), clock=lambda: self.clock[0])
         self.job = self.jobs.create(spec([{"idx": 1, "title": "A", "parts": ["p"]},
                                           {"idx": 2, "title": "B", "parts": ["q"]}]))
 
@@ -591,7 +753,7 @@ class ParallelChainTests(unittest.TestCase):
                 with lock:
                     active[0] -= 1
         engine.ask = ask
-        jobs = readalong_server.Jobs(tempfile.mkdtemp(), engine, parallel=4)
+        jobs = readalong_server.Jobs(tempfile.mkdtemp(), readalong_server.Registry.single(engine), parallel=4)
         line = "Một dòng có đủ tám chữ để làm trích dẫn nhé bạn ơi."
         job = jobs.create(spec([{"idx": i, "title": "C%d" % i, "parts": [line]} for i in range(1, 9)]))
         threading.Thread(target=jobs.run_forever, daemon=True).start()
@@ -621,7 +783,7 @@ class ParallelChainTests(unittest.TestCase):
             json.dump({"id": "abcdef0123456789", "client_key": "", "book": {"hash": "", "title": ""},
                        "status": "running", "message": "", "retry_at": 0, "rate_hits": 0,
                        "created_at": 1, "updated_at": 1, "results": [], "chain": old}, f)
-        jobs = readalong_server.Jobs(d, engines.MockEngine(), parallel=4)
+        jobs = readalong_server.Jobs(d, readalong_server.Registry.single(engines.MockEngine()), parallel=4)
         self.assertEqual(type(jobs.jobs["abcdef0123456789"]["chain_obj"]), chain.Chain)
         self.assertTrue(jobs.step())
         self.assertEqual(jobs.view("abcdef0123456789", 0)["status"], "done")
@@ -633,7 +795,7 @@ class ParallelJobTests(unittest.TestCase):
     def setUp(self):
         self.clock = [1000.0]
         self.engine = engines.MockEngine()
-        self.jobs = readalong_server.Jobs(tempfile.mkdtemp(), self.engine,
+        self.jobs = readalong_server.Jobs(tempfile.mkdtemp(), readalong_server.Registry.single(self.engine),
                                           clock=lambda: self.clock[0], parallel=4)
 
     def hand_out(self, n):
@@ -733,6 +895,18 @@ class FakeCli(unittest.TestCase):
         self.assertEqual(engines.CodexEngine().ask("s", "u").kind, "rate")
         self.tool("codex", 'print("ERROR: The \'x\' model is not supported when using Codex with a ChatGPT account."); sys.exit(1)\n')
         self.assertEqual(engines.CodexEngine("x").ask("s", "u").kind, "auth")
+
+    def test_model_lists(self):
+        self.tool("claude", "")
+        self.assertEqual(engines.ClaudeEngine.list_models(), ["fable", "opus", "sonnet", "haiku"])
+        self.tool("codex", 'assert sys.argv[1:] == ["debug", "models"] and not os.listdir(".")\n'
+                  'print(json.dumps({"models": [\n'
+                  '  {"slug": "gpt-reserve", "visibility": "hide", "priority": 0},\n'
+                  '  {"slug": "gpt-5.6-luna", "visibility": "list", "priority": 9},\n'
+                  '  {"slug": "gpt-6-luna", "visibility": "list", "priority": 1}]}))\n')
+        self.assertEqual(engines.CodexEngine.list_models(), ["gpt-6-luna", "gpt-5.6-luna"])
+        os.environ["PATH"] = tempfile.mkdtemp()
+        self.assertEqual((engines.ClaudeEngine.list_models(), engines.CodexEngine.list_models()), ([], []))
 
     def test_missing_cli_stops_the_job(self):
         os.environ["PATH"] = self.bin

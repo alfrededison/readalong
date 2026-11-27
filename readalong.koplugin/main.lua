@@ -16,6 +16,7 @@ local ConfirmBox = require("ui/widget/confirmbox")
 local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
+local Menu = require("ui/widget/menu")
 local MultiInputDialog = require("ui/widget/multiinputdialog")
 local NetworkMgr = require("ui/network/manager")
 local Notification = require("ui/widget/notification")
@@ -697,6 +698,127 @@ function ReadAlong:editText(title, key, touchmenu_instance)
     dialog:onShowKeyboard()
 end
 
+-- Lists longer than this ask for a filter first (OpenRouter has hundreds).
+ReadAlong.MODEL_FILTER_AT = 40
+
+--[[ Pick a model from a list fetched from the network. opts:
+  title, current (the value in use), fetch(cb) with cb(true, ids, default) or
+  cb(false, message), on_pick(id), server_default (offer "" = the server's
+  default), manual (offer typing a name) ]]
+function ReadAlong:pickModel(opts)
+    if not NetworkMgr:isConnected() then
+        self:info(_("Cần kết nối mạng để lấy danh sách model."))
+        return
+    end
+    local wait = InfoMessage:new{ text = _("Đang lấy danh sách model…") }
+    UIManager:show(wait)
+    opts.fetch(function(ok, ids, default)
+        UIManager:close(wait)
+        if not ok then
+            self:info(_("Không lấy được danh sách model.") .. "\n\n" .. tostring(ids))
+            return
+        end
+        if #ids <= ReadAlong.MODEL_FILTER_AT then
+            self:showModelList(opts, ids, default)
+            return
+        end
+        local dialog
+        dialog = InputDialog:new{
+            title = string.format(_("%d model. Lọc theo tên (để trống: xem tất cả)"), #ids),
+            input = "",
+            buttons = { {
+                { text = _("Hủy"), id = "close", callback = function() UIManager:close(dialog) end },
+                { text = _("Lọc"), is_enter_default = true, callback = function()
+                    local query = RaUtil.trim(dialog:getInputText()):lower()
+                    UIManager:close(dialog)
+                    local found = {}
+                    for __, id in ipairs(ids) do
+                        if query == "" or id:lower():find(query, 1, true) then found[#found + 1] = id end
+                    end
+                    if #found == 0 and not opts.manual then
+                        self:info(_("Không có model nào khớp."), 3)
+                    else
+                        self:showModelList(opts, found, default)
+                    end
+                end },
+            } },
+        }
+        UIManager:show(dialog)
+        dialog:onShowKeyboard()
+    end)
+end
+
+function ReadAlong:showModelList(opts, ids, default)
+    local menu
+    local items = {}
+    local function add(text, value, callback)
+        local current = value ~= nil and value == opts.current
+        items[#items + 1] = { text = text, bold = current, mandatory = current and _("đang dùng") or nil,
+                              callback = callback or function() opts.on_pick(value) end }
+    end
+    if opts.server_default then
+        add(string.format(_("Mặc định của máy chủ (%s)"), default ~= "" and default or "?"), "")
+    end
+    for __, id in ipairs(ids) do add(id, id) end
+    if opts.manual then
+        add(_("Nhập tay…"), nil, function() opts.manual() end)
+    end
+    menu = Menu:new{
+        title = opts.title,
+        item_table = items,
+        covers_fullscreen = true,
+        is_borderless = true,
+        is_popout = false,
+        close_callback = function() UIManager:close(menu) end,
+    }
+    UIManager:show(menu)
+end
+
+-- The provider's models (any preset: GET <base_url>/models with its key).
+function ReadAlong:pickProviderModel(touchmenu_instance)
+    if Settings:get("base_url") == "" then
+        self:info(_("Cần nhập địa chỉ API trước."))
+        return
+    end
+    local req = Provider.buildModelsRequest(Settings)
+    self:pickModel{
+        title = _("Model của nhà cung cấp"),
+        current = Settings:get("model"),
+        fetch = function(cb)
+            Async.run(function() return Provider.perform(req) end, function(raw)
+                local res = Provider.parseModels(raw)
+                if res.ok then cb(true, res.ids) else cb(false, self:describeError(res)) end
+            end, Settings:get("use_subprocess"))
+        end,
+        on_pick = function(id)
+            Settings:set("model", id)
+            if touchmenu_instance then touchmenu_instance:updateItems() end
+        end,
+    }
+end
+
+-- The external ingest server's models, "engine:model".
+function ReadAlong:pickRemoteModel(touchmenu_instance)
+    if Remote.baseUrl(Settings:get("remote_url")) == "" then
+        self:editRemoteServer(touchmenu_instance)
+        return
+    end
+    local function saved(value)
+        Settings:set("remote_model", value)
+        if touchmenu_instance then touchmenu_instance:updateItems() end
+    end
+    self:pickModel{
+        title = _("Model nạp ngoài"),
+        current = Settings:get("remote_model"),
+        fetch = function(cb) Remote.models(cb) end,
+        on_pick = saved,
+        server_default = true,
+        manual = function()
+            self:editText(_("Model nạp ngoài (engine:model, ví dụ claude:sonnet)"), "remote_model", touchmenu_instance)
+        end,
+    }
+end
+
 function ReadAlong:showUsage()
     local months = Store.usageByMonth()
     if #months == 0 then
@@ -829,8 +951,7 @@ function ReadAlong:startRemote()
             return
         end
         if not self.remote then return end
-        local engine = tostring(info.engine or "?")
-        if type(info.model) == "string" and info.model ~= "" then engine = engine .. " (" .. info.model .. ")" end
+        local engine = Remote.modelName(info)
         local text = string.format(_("Gửi %d chương chưa nạp tới máy chủ %s? Máy chủ nạp bằng %s. Plugin nhận kết quả khi sách đang mở và có mạng; đóng sách thì lần mở sau nhận tiếp."),
             count, Remote.baseUrl(url), engine)
         if not self.book.spoil then
@@ -892,11 +1013,7 @@ function ReadAlong:editRemoteServer(touchmenu_instance, after_save)
                 local fields = dialog:getFields()
                 Remote.check(fields[1], RaUtil.trim(fields[2]), function(ok, info)
                     if ok then
-                        local engine = tostring(info.engine or "?")
-                        if type(info.model) == "string" and info.model ~= "" then
-                            engine = engine .. " (" .. info.model .. ")"
-                        end
-                        self:info(_("Kết nối tốt. Máy chủ nạp bằng ") .. engine, 4)
+                        self:info(_("Kết nối tốt. Máy chủ nạp bằng ") .. Remote.modelName(info), 4)
                     else
                         self:info(_("Không kết nối được.") .. "\n\n" .. info)
                     end
@@ -949,6 +1066,11 @@ function ReadAlong:settingsMenu()
             end,
             keep_menu_open = true,
             callback = function(touchmenu_instance) self:editProvider(touchmenu_instance) end,
+        },
+        {
+            text = _("Chọn model từ danh sách"),
+            keep_menu_open = true,
+            callback = function(touchmenu_instance) self:pickProviderModel(touchmenu_instance) end,
         },
         {
             text = _("Thử kết nối"),
@@ -1007,6 +1129,14 @@ function ReadAlong:settingsMenu()
             keep_menu_open = true,
             callback = function(tm) self:editRemoteServer(tm) end,
             help_text = _("Máy chủ riêng (server/readalong_server.py) nạp sách bằng Claude Code, Codex hoặc API. Dùng nút Nạp ngoài trong Trạng thái nạp sách."),
+        },
+        {
+            text_func = function()
+                local model = Settings:get("remote_model")
+                return _("Model nạp ngoài: ") .. (model ~= "" and model or _("mặc định của máy chủ"))
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:pickRemoteModel(tm) end,
             separator = true,
         },
         toggle(_("Tự nhắc lại khi quay lại đọc"), "auto_brief"),

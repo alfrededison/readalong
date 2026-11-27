@@ -43,6 +43,7 @@ Settings.DEFAULTS = {
     max_chapter_bytes = 60000,  -- longer chapters are sent in several parts
     remote_url = "",            -- external ingest server ("Nạp ngoài")
     remote_token = "",
+    remote_model = "",          -- "engine:model" for external ingest, "" = the server's default
 }
 
 function Settings:open()
