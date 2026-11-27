@@ -371,9 +371,11 @@ function Ingest.storePart(hash, idx, text, offsets, data, resolve, on_setup)
     if type(data.entities) == "table" then
         for i, e in ipairs(data.entities) do
             if i > Ingest.MAX_ENTITIES then break end
-            if type(e) == "table" and type(e.name) == "string" and RaUtil.trim(e.name) ~= ""
-                and type(e.note) == "string" then
-                Store.addEntityNote(hash, RaUtil.truncate(RaUtil.trim(e.name), 80, ""),
+            -- The language rule asks for quotes around the book's own terms,
+            -- so the same name comes back with and without them.
+            local name = type(e) == "table" and type(e.name) == "string" and RaUtil.stripQuotes(e.name) or ""
+            if name ~= "" and type(e.note) == "string" then
+                Store.addEntityNote(hash, RaUtil.truncate(name, 80, ""),
                     type(e.kind) == "string" and e.kind or "", idx,
                     RaUtil.truncate(RaUtil.trim(e.note), 300))
             end

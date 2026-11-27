@@ -392,27 +392,6 @@ function Extractor.splitText(text, max_bytes)
     return parts
 end
 
--- Remove surrounding quotation marks. Done with whole strings, not a
--- character class: Lua patterns are byte-based and a class holding multi-byte
--- quote marks would also eat the tail bytes of Vietnamese letters.
-local QUOTE_MARKS = { '"', "'", "“", "”", "‘", "’", "«", "»", "…" }
-local function stripQuotes(s)
-    local changed = true
-    while changed do
-        changed = false
-        for _, q in ipairs(QUOTE_MARKS) do
-            if #s > #q and s:sub(1, #q) == q then
-                s = RaUtil.trim(s:sub(#q + 1))
-                changed = true
-            end
-            if #s > #q and s:sub(-#q) == q then
-                s = RaUtil.trim(s:sub(1, #s - #q))
-                changed = true
-            end
-        end
-    end
-    return s
-end
 
 --[[ Where in the chapter does this quote sit? Returns a fraction in [0, 1),
 or nil when the quote cannot be found. Tries the exact quote, then a
@@ -442,7 +421,7 @@ end
 -- Byte position of the quote in the text, or nil.
 function Extractor.find(text, quote)
     if type(quote) ~= "string" or type(text) ~= "string" or #text == 0 then return nil end
-    quote = stripQuotes(RaUtil.trim(quote))
+    quote = RaUtil.stripQuotes(quote)
     if #quote < 4 then return nil end
     local at = text:find(quote, 1, true)
     if not at then

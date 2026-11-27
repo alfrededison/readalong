@@ -566,6 +566,38 @@ Store.deleteBookData(HASH)
 eq(Store.getBook(HASH), nil, "book data deleted")
 eq(#Store.getThreads(HASH), 0, "threads deleted")
 
+-- 6i. The same name with and without quotes is one entity.
+do
+    local QH = "quotebook"
+    eq(RaUtil.stripQuotes(' “Nhộng không khí” '), "Nhộng không khí", "stripQuotes: curly quotes")
+    eq(RaUtil.stripQuotes('"Sinfonietta"'), "Sinfonietta", "stripQuotes: straight quotes")
+    eq(RaUtil.stripQuotes("Tiếng Việt"), "Tiếng Việt", "stripQuotes: Vietnamese letters untouched")
+    local text = "Tengo đọc Nhộng không khí."
+    Ingest.storePart(QH, 1, text, nil, { summary = "s", entities = {
+        { name = "“Nhộng không khí”", kind = "concept", note = "Bản thảo của Fukaeri." } } }, function() end)
+    Ingest.storePart(QH, 2, text, nil, { summary = "s", entities = {
+        { name = "Nhộng không khí", kind = "concept", note = "Tengo nhận viết lại." },
+        { name = "“ ”", kind = "other", note = "rỗng" } } }, function() end)
+    local ents = Store.getEntities(QH, 9)
+    eq(#ents, 1, "quoted and plain name stored as one entity; empty name dropped")
+    eq(ents[1].name, "Nhộng không khí", "stored without quotes")
+    eq(#ents[1].notes, 2, "both notes kept")
+    -- Older data stored both spellings: merged when read, notes in book order.
+    Store.addEntityNote(QH, "“Người Tí Hon”", "concept", 3, "Fukaeri nói họ có thật.")
+    Store.addEntityNote(QH, "Người Tí Hon", "concept", 1, "Xuất hiện trong bản thảo.")
+    ents = Store.getEntities(QH, 9)
+    eq(#ents, 2, "older split entity merged on read")
+    eq(ents[1].name, "Người Tí Hon", "merged entity named without quotes")
+    eq(ents[1].notes[1].note, "Xuất hiện trong bản thảo.", "merged notes in chapter order")
+    eq(ents[1].last_seen, 3, "last seen from the merged notes")
+    local early
+    for _, e in ipairs(Store.getEntities(QH, 2)) do
+        if e.name == "Người Tí Hon" then early = e end
+    end
+    eq(early and #early.notes, 1, "merged notes still filtered by position")
+    Store.deleteBookData(QH)
+end
+
 -- 7. Extractor.buildChapters with a fake TOC --------------------------------------------
 do
     local toc = {

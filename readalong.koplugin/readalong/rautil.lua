@@ -45,6 +45,30 @@ function RaUtil.clamp(x, lo, hi)
     return x
 end
 
+-- Remove surrounding quotation marks (and a trailing or leading ellipsis),
+-- trimmed. Done with whole strings, not a character class: Lua patterns are
+-- byte-based and a class holding multi-byte quote marks would also eat the
+-- tail bytes of Vietnamese letters.
+local QUOTE_MARKS = { '"', "'", "“", "”", "‘", "’", "«", "»", "…" }
+function RaUtil.stripQuotes(s)
+    s = RaUtil.trim(s)
+    local changed = true
+    while changed do
+        changed = false
+        for _, q in ipairs(QUOTE_MARKS) do
+            if #s >= #q and s:sub(1, #q) == q then
+                s = RaUtil.trim(s:sub(#q + 1))
+                changed = true
+            end
+            if #s >= #q and #s > 0 and s:sub(-#q) == q then
+                s = RaUtil.trim(s:sub(1, #s - #q))
+                changed = true
+            end
+        end
+    end
+    return s
+end
+
 -- Collapse whitespace so quotes from the model can be matched in book text.
 function RaUtil.squash(s)
     return (RaUtil.trim(s):gsub("%s+", " "))

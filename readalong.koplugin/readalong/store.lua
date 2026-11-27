@@ -9,6 +9,7 @@ local DataStorage = require("datastorage")
 local Device = require("device")
 local SQ3 = require("lua-ljsqlite3/init")
 local JsonUtil = require("readalong/jsonutil")
+local RaUtil = require("readalong/rautil")
 
 local Store = {}
 
@@ -299,13 +300,14 @@ end
 
 -- Entities that appeared up to max_idx, most recently seen first. Notes from
 -- chapters after max_idx are dropped here, so callers can never leak them.
+-- Names stored with and without quotes (older data) are one entity.
 function Store.getEntities(hash, max_idx, limit)
     local conn = open()
     local rs = rows(conn, [[SELECT name, kind, first_chapter, last_chapter, notes FROM entities
                             WHERE book = ? AND first_chapter <= ?
                             ORDER BY last_chapter DESC]], hash, max_idx)
     conn:close()
-    local out = {}
+    local out, by_name = {}, {}
     for _, r in ipairs(rs) do
         local notes = {}
         for _, n in ipairs(JsonUtil.decode(r[5]) or {}) do
@@ -314,9 +316,26 @@ function Store.getEntities(hash, max_idx, limit)
             end
         end
         if #notes > 0 then
-            out[#out + 1] = { name = r[1], kind = r[2], notes = notes,
-                              last_seen = tonumber(notes[#notes].ch) or 0 }
+            local name = RaUtil.stripQuotes(r[1])
+            local e = by_name[name]
+            if not e then
+                e = { name = name, kind = r[2], notes = {} }
+                by_name[name] = e
+                out[#out + 1] = e
+            end
+            for _, n in ipairs(notes) do e.notes[#e.notes + 1] = n end
         end
+    end
+    for _, e in ipairs(out) do
+        -- Stable order by chapter, so the merged notes read in book order.
+        for i, n in ipairs(e.notes) do n._i = i end
+        table.sort(e.notes, function(a, b)
+            local ca, cb = tonumber(a.ch) or 0, tonumber(b.ch) or 0
+            if ca ~= cb then return ca < cb end
+            return a._i < b._i
+        end)
+        for _, n in ipairs(e.notes) do n._i = nil end
+        e.last_seen = tonumber(e.notes[#e.notes].ch) or 0
     end
     table.sort(out, function(a, b) return a.last_seen > b.last_seen end)
     if limit then
