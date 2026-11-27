@@ -50,6 +50,11 @@ Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã 
    - `claude`: cần Claude Code đã đăng nhập. `--model` nhận `haiku`, `sonnet`, `opus` hoặc tên model đầy đủ.
    - `codex`: cần Codex CLI đã đăng nhập. Máy chủ bỏ qua `~/.codex/config.toml`. Nếu không truyền `--model`, Codex dùng model mặc định của tài khoản ChatGPT.
    - `openai`: `--base-url`, `--model`, `--api-key-env TÊN_BIẾN_MÔI_TRƯỜNG`. Dùng khi đặt máy chủ trên mạng với API key.
+   - `--parallel N` (mặc định 1): gửi tối đa N request cùng lúc, kể cả của nhiều sách. Với N lớn hơn 1, sách gửi tới sau đó được nạp theo hai lượt:
+     - lượt 1 đọc từng phần độc lập (tóm tắt, nhân vật, chỗ cài cắm);
+     - lượt 2 đọc lại từng phần kèm mọi chỗ cài cắm phía trước để tìm lời giải; một chỗ được giải ở nhiều nơi thì giữ nơi sớm nhất.
+
+     Nhanh hơn nhiều với sách dài, nhưng text sách được gửi hai lần nên tốn khoảng gấp đôi token đầu vào. Tóm tắt cũng không có tóm tắt chương trước làm bối cảnh, nên có thể kém liền mạch hơn một chút. Việc nạp đang dở vẫn chạy tiếp theo cách cũ.
 
    Khi khởi động, máy chủ in địa chỉ và mã truy cập để nhập vào plugin, ví dụ `http://192.168.1.5:8787`. Không truyền `--token` thì máy chủ tự tạo một mã ngẫu nhiên và giữ nguyên qua các lần chạy (trong `~/.readalong-server/token`). Việc nạp được lưu trong `~/.readalong-server`, nên tắt máy chủ rồi chạy lại thì nó làm tiếp.
 2. Trong plugin: **Cài đặt** → **Máy chủ nạp ngoài**, nhập địa chỉ và mã, bấm **Thử**.
@@ -110,7 +115,7 @@ Khi lỗi, xem `crash.log` trong thư mục koreader (trên Android: `adb logcat
 | `readalong/threads.lua` | Logic cài cắm–giải đáp |
 | `readalong/remote.lua` | Nạp ngoài: gửi chương lên máy chủ, nhận kết quả |
 | `server/readalong_server.py` | Máy chủ nạp ngoài (HTTP, hàng đợi, lưu đĩa) |
-| `server/chain.py` | Chuỗi nạp chương phía máy chủ, prompt giống `prompts.lua` |
+| `server/chain.py` | Chuỗi nạp chương phía máy chủ (tuần tự, hoặc hai lượt song song), prompt giống `prompts.lua` |
 | `server/engines.py` | Claude Code, Codex, API OpenAI-compatible |
 
 ## Chạy test

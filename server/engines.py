@@ -204,7 +204,7 @@ class MockEngine:
         if lines:
             quote = " ".join(lines[int(len(lines) * 0.6)].split()[:10])
             out["setups"].append({"text": "[mock] Điểm để ngỏ trong %s" % title, "quote": quote})
-        tid = re.search(r"thread_id (\d+):", user)
+        tid = re.search(r"thread_id (\d+)[ :]", user)
         if tid:
             out["payoffs"].append({"thread_id": int(tid.group(1)),
                                    "text": "[mock] Được giải đáp trong %s." % title, "quote": "không có"})

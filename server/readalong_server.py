@@ -8,6 +8,7 @@ online. Standard library only.
 
     python3 server/readalong_server.py --engine claude --model sonnet
     python3 server/readalong_server.py --engine codex
+    python3 server/readalong_server.py --engine claude --parallel 4   # two passes, 4 at once
     python3 server/readalong_server.py --engine openai --base-url https://openrouter.ai/api/v1 \\
         --model <model> --api-key-env OPENROUTER_API_KEY
 
@@ -31,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from chain import Chain  # noqa: E402
+from chain import Chain, ParallelChain, load_chain  # noqa: E402
 import engines  # noqa: E402
 
 API_VERSION = 1
@@ -45,13 +46,18 @@ def log(*args):
 
 
 class Jobs:
-    """Jobs on disk (one JSON file each) plus one worker thread that runs
-    them in creation order. A restarted server picks up where it stopped."""
+    """Jobs on disk (one JSON file each) plus worker threads that send their
+    requests, oldest job first. A restarted server picks up where it stopped.
 
-    def __init__(self, data_dir, engine, clock=time.time):
+    With parallel > 1 new jobs use the two-pass ParallelChain and up to that
+    many requests are out at once (also across books); with 1 they use the
+    sequential Chain, one request at a time."""
+
+    def __init__(self, data_dir, engine, clock=time.time, parallel=1):
         self.dir = data_dir
         self.engine = engine
         self.clock = clock
+        self.parallel = max(1, int(parallel))
         self.lock = threading.Condition()
         self.jobs = {}
         os.makedirs(self.dir, exist_ok=True)
@@ -61,7 +67,7 @@ class Jobs:
             try:
                 with open(os.path.join(self.dir, name), encoding="utf-8") as f:
                     job = json.load(f)
-                job["chain_obj"] = Chain.from_dict(job.pop("chain"))
+                job["chain_obj"] = load_chain(job.pop("chain"))
             except Exception as e:
                 log("skipping unreadable job file", name, e)
                 continue
@@ -88,7 +94,7 @@ class Jobs:
 
     # API -----------------------------------------------------------------------
     def create(self, spec):
-        chain = Chain(spec)
+        chain = ParallelChain(spec) if self.parallel > 1 else Chain(spec)
         book = spec.get("book") or {}
         key = str(spec.get("client_key") or "")
         with self.lock:
@@ -113,7 +119,8 @@ class Jobs:
             self.jobs[job["id"]] = job
             self.save(job)
             self.lock.notify_all()
-        log("job %s: %s, %d chapters" % (job["id"], job["book"]["title"] or "?", chain.total()))
+        log("job %s: %s, %d chapters%s" % (job["id"], job["book"]["title"] or "?", chain.total(),
+                                          ", two passes" if chain.kind == "parallel" else ""))
         return job
 
     def view(self, jid, after):
@@ -122,14 +129,22 @@ class Jobs:
             if not job:
                 return None
             chain = job["chain_obj"]
+            now = self.clock()
+            status, reason, retry_in = job["status"], "", 0
+            if status == "waiting":
+                reason = job.get("wait_reason", "")
+                retry_in = max(0, int(job["retry_at"] - now))
+            elif status in ("queued", "running") and chain.running() == 0 and chain.wait_hint(now) > 0:
+                # Only a pause after failed requests holds it back.
+                status, reason, retry_in = "waiting", "error", int(chain.wait_hint(now))
             return {
                 "job_id": jid,
-                "status": job["status"],
+                "status": status,
                 "message": job["message"],
                 "total": chain.total(),
                 "finished": len(job["results"]),
-                "retry_in": max(0, int(job["retry_at"] - self.clock())) if job["status"] == "waiting" else 0,
-                "reason": job.get("wait_reason", "") if job["status"] == "waiting" else "",
+                "retry_in": retry_in,
+                "reason": reason,
                 "results": [r for r in job["results"] if r["seq"] > after],
             }
 
@@ -146,88 +161,105 @@ class Jobs:
         return True
 
     # Worker ------------------------------------------------------------------------
-    def next_job(self):
-        """The oldest job that can run now, or (None, seconds to wait)."""
+    def next_work(self):
+        """(job, task) for the oldest job with a request to send now, or
+        (None, seconds until one may be ready, or None)."""
         now = self.clock()
         wait = None
         for job in sorted(self.jobs.values(), key=lambda j: j["created_at"]):
-            if job["status"] in ("queued", "running"):
-                return job, 0
-            if job["status"] == "waiting":
-                if job["retry_at"] <= now:
-                    return job, 0
+            if job["status"] in ("done", "error"):
+                continue
+            if job["status"] == "waiting" and job["retry_at"] > now:
                 left = job["retry_at"] - now
+            else:
+                try:
+                    task = job["chain_obj"].next_task(now)
+                except Exception as e:
+                    # Broken job state: stop this job, let the others run.
+                    self.fail_job(job, e)
+                    continue
+                if task:
+                    return job, task
+                left = job["chain_obj"].wait_hint(now)
+            if left > 0:
                 wait = left if wait is None else min(wait, left)
         return None, wait
 
-    RETRY_ERROR = 30  # seconds before retrying a failed part, times the attempt number
+    def take(self, job, task):
+        """Mark a handed-out task as running (lock held). Returns its label."""
+        job["status"] = "running"
+        return "%s %s" % (job["id"], task["label"])
 
-    def step(self):
-        """Send one request. Returns False when there is nothing to do."""
-        with self.lock:
-            job, _wait = self.next_job()
-            if not job:
-                return False
-            jid = job["id"]
-            try:
-                job["status"] = "running"
-                chain = job["chain_obj"]
-                system, user, shown = chain.next_prompt()
-                ch = chain.current()
-                label = "%s ch%d part %d/%d" % (jid, ch["idx"], ch["part_base"] + chain.pi + 1, ch["part_n"])
-            except Exception as e:
-                self.fail_job(job, e)
-                return True
+    def run(self, job, task, label):
+        """Send one request and record the answer (lock not held)."""
+        chain = job["chain_obj"]
         log(label, "-> %s" % self.engine.name)
         try:
-            answer = self.engine.ask(system, user)
+            answer = self.engine.ask(task["system"], task["user"])
         except Exception as e:
             answer = engines.Answer(False, kind="error", message="engine crashed: %r" % e)
         with self.lock:
-            if self.jobs.get(jid) is not job:  # cancelled meanwhile
-                return True
+            if self.jobs.get(job["id"]) is not job:  # cancelled meanwhile
+                return
             try:
-                self.record(job, chain, shown, answer, label)
+                self.record(job, chain, task, answer, label)
             except Exception as e:
                 self.fail_job(job, e)
+            self.lock.notify_all()  # an answer can unlock work for idle workers
+
+    def step(self):
+        """Send one request. Returns False when there is nothing to send now."""
+        with self.lock:
+            job, task = self.next_work()
+            if not job:
+                return False
+            label = self.take(job, task)
+        self.run(job, task, label)
         return True
 
-    def record(self, job, chain, shown, answer, label):
+    def record(self, job, chain, task, answer, label):
         now = self.clock()
         jid = job["id"]
         out = []
+        stopped = job["status"] in ("waiting", "error")
         if answer.ok:
             job["rate_hits"] = 0
-            job["message"] = ""
-            out = chain.on_answer(answer.text, shown)
-            if out == "retry":
-                log(label, "not JSON, asking again")
-                out = []
+            if not stopped:  # keep the reason a pause or a stop is showing
+                job["message"] = ""
+            out = chain.answer(task, answer.text)
         elif answer.kind in ("rate", "busy"):
-            # Quota, overload or no network: nothing is wrong with the part,
+            # Quota, overload or no network: nothing is wrong with the request,
             # so wait (longer each time) instead of counting an attempt.
-            job["rate_hits"] += 1
-            base, cap = (60, 3600) if answer.kind == "rate" else (30, 1800)
-            delay = min(cap, base * 2 ** (job["rate_hits"] - 1))
-            self.wait(job, answer.kind, delay, answer.message)
-            log(label, "%s, retry in %ds: %s" % (answer.kind, delay, answer.message[:120]))
+            chain.release(task)
+            if job["status"] == "waiting" and job["retry_at"] > now:
+                # Another request of the same burst already started this pause.
+                log(label, "%s, already waiting" % answer.kind)
+            elif job["status"] != "error":
+                job["rate_hits"] += 1
+                base, cap = (60, 3600) if answer.kind == "rate" else (30, 1800)
+                delay = min(cap, base * 2 ** (job["rate_hits"] - 1))
+                self.wait(job, answer.kind, delay, answer.message)
+                log(label, "%s, retry in %ds: %s" % (answer.kind, delay, answer.message[:120]))
         elif answer.kind == "auth":
+            chain.release(task)
             job["status"] = "error"
             job["message"] = answer.message
             log(label, "engine refused (fix it, then restart the server):", answer.message[:200])
         else:
             log(label, "failed:", answer.message[:200])
-            out = chain.on_failure()
-            if not out:  # same part again, after a pause
-                self.wait(job, "error", self.RETRY_ERROR * chain.attempts, answer.message)
+            if not stopped:
+                job["message"] = answer.message
+            out = chain.fail(task, now)
         job["results"].extend(out)
         for r in out:
             log("%s ch%d %s" % (jid, r["idx"], r["status"]))
-        if job["status"] == "running":
-            job["status"] = "done" if chain.finished() else "queued"
-            if job["status"] == "done":
+        if job["status"] not in ("waiting", "error"):
+            if chain.finished():
+                job["status"] = "done"
                 job["message"] = ""
                 log(jid, "finished")
+            else:
+                job["status"] = "running" if chain.running() else "queued"
         job["updated_at"] = now
         self.save(job)
 
@@ -248,21 +280,27 @@ class Jobs:
         except Exception:
             pass
 
-    def run_forever(self):
+    def work(self):
         while not self.stopping:
             try:
-                busy = self.step()
-            except Exception as e:  # never let one bad job kill the worker
+                with self.lock:
+                    job, task = self.next_work()
+                    while job is None and not self.stopping:
+                        self.drop_old()
+                        self.lock.wait(timeout=min(task, 60) if task else 60)
+                        job, task = self.next_work()
+                    if job is None:
+                        return
+                    label = self.take(job, task)
+                self.run(job, task, label)
+            except Exception as e:  # never let one bad job kill a worker
                 log("worker error:", repr(e))
-                busy = False
                 time.sleep(5)
-            if busy:
-                continue
-            with self.lock:
-                self.drop_old()
-                _job, wait = self.next_job()
-                if _job is None:
-                    self.lock.wait(timeout=min(wait, 60) if wait else 60)
+
+    def run_forever(self):
+        for _ in range(self.parallel - 1):
+            threading.Thread(target=self.work, daemon=True).start()
+        self.work()
 
 
 def make_handler(jobs, token, info):
@@ -403,6 +441,8 @@ def main(argv=None):
                     help="extra argument for the claude/codex command line (repeatable)")
     ap.add_argument("--base-url", default="", help="openai engine: API base URL")
     ap.add_argument("--api-key-env", default="", help="openai engine: environment variable holding the key")
+    ap.add_argument("--parallel", type=int, default=1,
+                    help="requests at once; above 1, new jobs use two passes (more tokens, much faster)")
     ap.add_argument("--host", default="0.0.0.0", help="address to listen on (default: all, for the e-reader)")
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--token", default=os.environ.get("READALONG_TOKEN", ""),
@@ -414,13 +454,15 @@ def main(argv=None):
 
     args.token = ensure_token(args)
     engine = build_engine(args)
-    jobs = Jobs(os.path.join(args.data_dir, "jobs"), engine)
+    jobs = Jobs(os.path.join(args.data_dir, "jobs"), engine, parallel=args.parallel)
     info = {"name": "readalong-server", "engine": engine.name, "model": getattr(engine, "model", "") or ""}
     server = ThreadingHTTPServer((args.host, args.port), make_handler(jobs, args.token, info))
     threading.Thread(target=jobs.run_forever, daemon=True).start()
 
     host = lan_address() if args.host in ("0.0.0.0", "") else args.host
-    log("readalong server: engine %s%s" % (engine.name, (" (%s)" % info["model"]) if info["model"] else ""))
+    log("readalong server: engine %s%s, %s" % (
+        engine.name, (" (%s)" % info["model"]) if info["model"] else "",
+        "two passes, %d requests at once" % jobs.parallel if jobs.parallel > 1 else "one request at a time"))
     log("Địa chỉ nhập vào plugin: http://%s:%d" % (host, args.port))
     if args.token:
         log("Mã truy cập nhập vào plugin: %s" % args.token)

@@ -333,6 +333,258 @@ class RetryTests(unittest.TestCase):
         self.assertEqual((a.ok, a.kind), (False, "busy"))
 
 
+def drain(c, now=0):
+    """Every task the chain can hand out right now."""
+    out = []
+    while True:
+        t = c.next_task(now)
+        if not t:
+            return out
+        out.append(t)
+
+
+def find(tasks, pas, u):
+    return next(t for t in tasks if t["pass"] == pas and t["unit"] == u)
+
+
+def payoffs_answer(*pairs):
+    return json.dumps({"payoffs": [{"thread_id": i, "text": t, "quote": "q"} for i, t in pairs]},
+                      ensure_ascii=False)
+
+
+class ParallelChainTests(unittest.TestCase):
+    def book(self, **kw):
+        return chain.ParallelChain(spec(
+            [{"idx": 1, "title": "Một", "parts": ["p1a", "p1b"]},
+             {"idx": 2, "title": "Hai", "parts": ["p2"]},
+             {"idx": 3, "title": "Ba", "parts": ["p3"]}], **kw))
+
+    def test_two_passes_deliver_in_order(self):
+        c = self.book(open_threads=[{"id": 5, "text": "cũ"}],
+                      done=[{"idx": 0, "title": "Mở đầu", "summary": "Đã có."}])
+        tasks = drain(c)
+        # Pass 1 of every part at once; pass 2 only where nothing earlier is pending.
+        self.assertEqual(sorted((t["pass"], t["unit"]) for t in tasks),
+                         [(1, 0), (1, 1), (1, 2), (1, 3), (2, 0)])
+        p1 = find(tasks, 1, 0)
+        self.assertIn("(chưa có)", p1["user"], "pass 1 has no thread list")
+        self.assertIn("- Mở đầu: Đã có.", p1["user"], "device summaries are still context")
+        self.assertIn("(đoạn 1/2 của chương)", p1["user"])
+        self.assertIn("thread_id 5 (): cũ", find(tasks, 2, 0)["user"])
+        # Answers come back in any order; refs follow the order they arrive in.
+        self.assertEqual(c.answer(find(tasks, 1, 0), answer("S1a", setups=[("A", "q")])), [])
+        self.assertEqual(c.answer(find(tasks, 1, 2), answer("S2", setups=[("C", "q")])), [])
+        t = drain(c)
+        self.assertEqual([(x["pass"], x["unit"]) for x in t], [(2, 1)], "pass 2 of part 2 unlocked")
+        self.assertIn("thread_id 6 (Một): A", t[0]["user"])
+        self.assertEqual(c.answer(find(tasks, 2, 0), payoffs_answer((5, "xong"), (99, "bịa"))), [])
+        self.assertEqual(c.answer(find(tasks, 1, 1), answer("S1b", setups=[("B", "q")])), [])
+        out = c.answer(t[0], payoffs_answer((6, "A được giải")))
+        self.assertEqual(len(out), 1)
+        r = out[0]
+        self.assertEqual((r["seq"], r["idx"], r["status"], r["summary"]), (1, 1, "done", "S1a\n\nS1b"))
+        self.assertEqual(r["parts"][0]["payoffs"], [{"thread": ["client", 5], "text": "xong", "quote": "q"}])
+        self.assertEqual(r["parts"][1]["payoffs"][0]["thread"], ["job", 1])
+        self.assertEqual([st["ref"] for st in r["parts"][0]["setups"]], [1])
+        # Chapter 2 answers thread 5 again: the first payoff wins.
+        t = drain(c)
+        # Pass 1 is settled up to part 3, so both later pass-2 requests can go.
+        self.assertEqual([(x["pass"], x["unit"]) for x in t], [(2, 2), (2, 3)])
+        self.assertIn("thread_id 8 (Một): B", t[0]["user"])
+        self.assertNotIn("(Hai): C", t[0]["user"], "no setup of the part itself")
+        self.assertIn("thread_id 7 (Hai): C", t[1]["user"])
+        self.assertEqual(c.answer(t[1], payoffs_answer((7, "C được giải"))), [], "chapter 3 waits for its pass 1")
+        out = c.answer(t[0], payoffs_answer((5, "lại"), (8, "B được giải")))
+        self.assertEqual([p["thread"] for p in out[0]["parts"][0]["payoffs"]], [["job", 3]])
+        self.assertEqual(out[0]["idx"], 2)
+        out = c.answer(find(tasks, 1, 3), answer("S3"))
+        self.assertEqual((out[0]["idx"], out[0]["seq"]), (3, 3))
+        self.assertEqual(out[0]["parts"][0]["payoffs"][0]["thread"], ["job", 2])
+        self.assertTrue(c.finished())
+
+    def test_no_setups_needs_no_second_pass(self):
+        c = self.book()
+        tasks = drain(c)
+        self.assertEqual(len(tasks), 4)
+        out = []
+        for t in tasks:
+            out += c.answer(t, answer("S"))
+        self.assertEqual([r["idx"] for r in out], [1, 2, 3])
+        self.assertTrue(c.finished())
+
+    def test_failed_pass1_fails_its_chapter_and_drops_later_parts(self):
+        c = chain.ParallelChain(spec([{"idx": 1, "title": "A", "parts": ["a", "b", "c"]},
+                                      {"idx": 2, "title": "B", "parts": ["d"]}]))
+        tasks = drain(c)
+        c.answer(find(tasks, 1, 0), answer("Sa"))
+        c.answer(find(tasks, 1, 2), answer("Sc", setups=[("bị bỏ", "q")]))
+        c.answer(find(tasks, 1, 3), answer("Sd"))
+        now = 0
+        t = find(tasks, 1, 1)
+        for attempt in range(chain.MAX_ATTEMPTS):
+            out = c.fail(t, now)
+            if attempt < chain.MAX_ATTEMPTS - 1:
+                self.assertEqual(out, [])
+                self.assertIsNone(c.next_task(now) if not drain(c, now) else None)
+                now += 1000
+                t = drain(c, now)[0]
+                self.assertEqual((t["pass"], t["unit"]), (1, 1), "retried after the pause")
+        # Chapter 1 failed with part 1 only; part 3 is dropped, its setup never offered.
+        out += [r for t2 in drain(c, now) for r in c.answer(t2, payoffs_answer())]
+        r = out[0]
+        self.assertEqual((r["status"], len(r["parts"]), r["summaries"]), ("failed", 1, ["Sa"]))
+        self.assertTrue(c.finished())
+        self.assertEqual(out[1]["status"], "done")
+
+    def test_failed_pass2_keeps_the_part(self):
+        c = chain.ParallelChain(spec([{"idx": 1, "title": "A", "parts": ["a"]}],
+                                     open_threads=[{"id": 1, "text": "x"}]))
+        tasks = drain(c)
+        c.answer(find(tasks, 1, 0), answer("S"))
+        t, now, out = find(tasks, 2, 0), 0, []
+        for _ in range(chain.MAX_ATTEMPTS):
+            out = c.fail(t, now)
+            now += 1000
+            t = c.next_task(now) or t
+        self.assertEqual((out[0]["status"], out[0]["parts"][0]["payoffs"]), ("done", []))
+
+    def test_bad_json_retried_once_per_pass(self):
+        c = chain.ParallelChain(spec([{"idx": 1, "title": "A", "parts": ["a"]}],
+                                     open_threads=[{"id": 1, "text": "x"}]))
+        tasks = drain(c)
+        self.assertEqual(c.answer(find(tasks, 2, 0), "không phải JSON"), [])
+        t = c.next_task(0)
+        self.assertIn("QUAN TRỌNG", t["user"])
+        c.answer(t, "vẫn không")
+        out = c.answer(find(tasks, 1, 0), "văn xuôi")
+        self.assertEqual(out, [])
+        t = c.next_task(0)
+        out = c.answer(t, "vẫn văn xuôi")
+        self.assertEqual((out[0]["summary"], out[0]["parts"][0]["payoffs"]), ("vẫn văn xuôi", []))
+
+    def test_round_trip_resends_requests_in_flight(self):
+        c = self.book(open_threads=[{"id": 5, "text": "cũ"}])
+        tasks = drain(c)
+        c.answer(find(tasks, 1, 0), answer("S1a", setups=[("A", "q")]))
+        c2 = chain.load_chain(json.loads(json.dumps(c.to_dict())))
+        self.assertEqual(type(c2), chain.ParallelChain)
+        again = drain(c2)
+        self.assertEqual(sorted((t["pass"], t["unit"]) for t in again),
+                         [(1, 1), (1, 2), (1, 3), (2, 0), (2, 1)])
+
+    def test_jobs_run_requests_at_the_same_time(self):
+        engine = engines.MockEngine(delay=0.2)
+        active, peak = [0], [0]
+        lock = threading.Lock()
+        real = engine.ask
+
+        def ask(system, user):
+            with lock:
+                active[0] += 1
+                peak[0] = max(peak[0], active[0])
+            try:
+                return real(system, user)
+            finally:
+                with lock:
+                    active[0] -= 1
+        engine.ask = ask
+        jobs = readalong_server.Jobs(tempfile.mkdtemp(), engine, parallel=4)
+        line = "Một dòng có đủ tám chữ để làm trích dẫn nhé bạn ơi."
+        job = jobs.create(spec([{"idx": i, "title": "C%d" % i, "parts": [line]} for i in range(1, 9)]))
+        threading.Thread(target=jobs.run_forever, daemon=True).start()
+        import time
+        deadline = time.time() + 30
+        while time.time() < deadline and jobs.view(job["id"], 0)["status"] != "done":
+            time.sleep(0.05)
+        jobs.stopping = True
+        with jobs.lock:
+            jobs.lock.notify_all()
+        v = jobs.view(job["id"], 0)
+        self.assertEqual((v["status"], v["finished"]), ("done", 8))
+        self.assertEqual([r["seq"] for r in v["results"]], list(range(1, 9)))
+        self.assertGreaterEqual(peak[0], 3, "requests overlapped")
+        refs = [st["ref"] for r in v["results"] for p in r["parts"] for st in p["setups"]]
+        self.assertEqual(len(refs), len(set(refs)), "setup refs unique")
+        keys = [tuple(p["thread"]) for r in v["results"] for part in r["parts"] for p in part["payoffs"]]
+        self.assertEqual(len(keys), len(set(keys)), "each thread answered once")
+        self.assertGreater(len(keys), 0)
+
+    def test_old_job_files_still_load(self):
+        d = tempfile.mkdtemp()
+        old = chain.Chain(spec([{"idx": 1, "title": "A", "parts": ["a"]}])).to_dict()
+        for k in ("kind", "not_before"):
+            old.pop(k)
+        with open(os.path.join(d, "abcdef0123456789.json"), "w") as f:
+            json.dump({"id": "abcdef0123456789", "client_key": "", "book": {"hash": "", "title": ""},
+                       "status": "running", "message": "", "retry_at": 0, "rate_hits": 0,
+                       "created_at": 1, "updated_at": 1, "results": [], "chain": old}, f)
+        jobs = readalong_server.Jobs(d, engines.MockEngine(), parallel=4)
+        self.assertEqual(type(jobs.jobs["abcdef0123456789"]["chain_obj"]), chain.Chain)
+        self.assertTrue(jobs.step())
+        self.assertEqual(jobs.view("abcdef0123456789", 0)["status"], "done")
+
+
+class ParallelJobTests(unittest.TestCase):
+    """Job runner behaviour with several requests out at once."""
+
+    def setUp(self):
+        self.clock = [1000.0]
+        self.engine = engines.MockEngine()
+        self.jobs = readalong_server.Jobs(tempfile.mkdtemp(), self.engine,
+                                          clock=lambda: self.clock[0], parallel=4)
+
+    def hand_out(self, n):
+        out = []
+        with self.jobs.lock:
+            for _ in range(n):
+                job, task = self.jobs.next_work()
+                out.append((job, task, self.jobs.take(job, task)))
+        return out
+
+    def chapters(self, n):
+        return spec([{"idx": i, "title": "C%d" % i, "parts": ["p%d" % i]} for i in range(1, n + 1)])
+
+    def test_one_rate_limit_burst_is_one_pause(self):
+        job = self.jobs.create(self.chapters(4))
+        out = self.hand_out(4)
+        self.engine.script = [engines.Answer(False, kind="rate", message="limit")] * 4
+        for j, t, label in out:
+            self.jobs.run(j, t, label)
+        v = self.jobs.view(job["id"], 0)
+        self.assertEqual((v["status"], v["retry_in"], job["rate_hits"]), ("waiting", 60, 1))
+        self.clock[0] += 60
+        self.assertEqual(len(self.hand_out(4)), 4, "all requests go again after the pause")
+
+    def test_broken_job_does_not_block_the_others(self):
+        bad = self.jobs.create(self.chapters(1))
+        good = self.jobs.create(self.chapters(1))
+        bad["chain_obj"].chapters[0]["parts"] = None  # unusable state
+        self.assertTrue(self.jobs.step())
+        self.assertEqual(self.jobs.view(bad["id"], 0)["status"], "error")
+        self.assertIn("Lỗi máy chủ", self.jobs.view(bad["id"], 0)["message"])
+        self.assertEqual(self.jobs.view(good["id"], 0)["status"], "done")
+
+    def test_retry_pause_counts_while_other_requests_run(self):
+        job = self.jobs.create(self.chapters(3))
+        out = self.hand_out(3)
+        self.engine.script = [engines.Answer(False, kind="error", message="bad")]
+        self.jobs.run(*out[0])
+        chain_ = job["chain_obj"]
+        self.assertEqual(chain_.running(), 2)
+        self.assertEqual(chain_.wait_hint(self.clock[0]), 30, "pause known with requests still out")
+        self.assertEqual(self.jobs.next_work(), (None, 30))
+
+    def test_auth_message_survives_late_answers(self):
+        job = self.jobs.create(self.chapters(3))
+        out = self.hand_out(3)
+        self.engine.script = [engines.Answer(False, kind="auth", message="not logged in"),
+                              engines.Answer(False, kind="error", message="late failure")]
+        for j, t, label in out:
+            self.jobs.run(j, t, label)  # auth, then a failure, then a success
+        v = self.jobs.view(job["id"], 0)
+        self.assertEqual((v["status"], v["message"]), ("error", "not logged in"))
+
+
 class FakeCli(unittest.TestCase):
     """The claude/codex engines against stand-in executables on PATH."""
 

@@ -985,7 +985,8 @@ do
     local remote_requests = {}
     local api_calls = 0
     Provider.perform = function(req)
-        if req.url:sub(1, #py_remote.base) == py_remote.base then
+        if req.url:sub(1, #py_remote.base) == py_remote.base
+            or req.url:sub(1, #py_remote2.base) == py_remote2.base then
             remote_requests[#remote_requests + 1] = { method = req.method or "POST", url = req.url }
             return py_remote.http(req.method or "POST", req.url, json.encode(req.headers), req.body)
         end
@@ -1288,6 +1289,42 @@ do
     eq(p2 and p2.done, 1, "remote: stored part saved as progress")
     check(Ingest.savedPartial(H, 2, texts.x2, parts2, 2000) ~= nil, "remote: the API resumes after it")
     eq(Store.getRemoteJob(H), nil, "remote: job finished after the skip")
+
+    -- 10h. A server in two-pass mode delivers results the plugin stores the same way.
+    Store.savePartial(H, 2, nil)
+    Store.setChapterStatus(H, 2, "pending")
+    Store.setChapterStatus(H, 3, "pending")
+    local open_before = {}
+    for _, t in ipairs(Store.getThreads(H)) do
+        if t.status == "open" then open_before[t.id] = true end
+    end
+    t0 = #Store.getThreads(H)
+    local seq_url = settings_data.remote_url
+    settings_data.remote_url = py_remote2.base
+    plugin.remote:send(settings_data.remote_url, function() end)
+    runUntil(clock + 5)
+    local n2 = 0
+    while py_remote2.step() do n2 = n2 + 1 end
+    eq(n2, 2 * (#parts2 + 1), "remote2: two requests per part")
+    plugin:pullRemote()
+    runUntil(clock + 5)
+    chs = Store.getChapters(H)
+    eq(chs[2].status, "done", "remote2: ch2 stored")
+    eq(chs[3].status, "done", "remote2: ch3 stored")
+    local all = Store.getThreads(H)
+    eq(#all, t0 + #parts2 + 1, "remote2: one setup per part")
+    local closed_old, closed_new = 0, 0
+    for _, t in ipairs(all) do
+        if t.status == "resolved" then
+            if open_before[t.id] then closed_old = closed_old + 1 end
+            if t.id > t0 then closed_new = closed_new + 1 end
+            check(t.payoff_pos >= 2 and t.payoff_pos < 4, "remote2: payoff placed in a sent chapter")
+        end
+    end
+    check(closed_old >= 1, "remote2: payoff for a thread open on the device")
+    check(closed_new >= 1, "remote2: payoff for a setup the server found")
+    eq(Store.getRemoteJob(H), nil, "remote2: job finished")
+    settings_data.remote_url = seq_url
 
     plugin:onCloseDocument()
     check(plugin.remote == nil, "remote: closed with the book")

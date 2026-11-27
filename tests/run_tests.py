@@ -133,6 +133,16 @@ if not args.book:
         for _ in range(int(n)):
             mock.script.append(engines.Answer(False, kind=kind, message="[mock] %s" % kind))
 
+    # The same, in two-pass mode.
+    jobs2 = readalong_server.Jobs(tempfile.mkdtemp(), mock, clock=lambda: server_clock[0], parallel=3)
+    httpd2 = ThreadingHTTPServer(("127.0.0.1", 0), readalong_server.make_handler(
+        jobs2, "tok", {"name": "readalong-server", "engine": "mock", "model": "m"}))
+    threading.Thread(target=httpd2.serve_forever, daemon=True).start()
+    G.py_remote2 = lua.table_from({
+        "base": "http://127.0.0.1:%d" % httpd2.server_address[1],
+        "step": lambda: jobs2.step(),
+    })
+
     G.py_remote = lua.table_from({
         "base": "http://127.0.0.1:%d" % httpd.server_address[1],
         "http": remote_http,
