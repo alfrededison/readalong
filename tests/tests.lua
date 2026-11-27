@@ -905,5 +905,327 @@ do
     Store.deleteBookData("pdfbook")
 end
 
+-- 10. External ingest ("Nạp ngoài") against a real server with a mock engine ---------------
+do
+    local shown = installUiStubs()
+    local ReadAlong = dofile(PLUGIN .. "/main.lua")
+    local Remote = require("readalong/remote")
+    local H = "remotebook"
+    local base_perform = Provider.perform
+    local remote_requests = {}
+    local api_calls = 0
+    Provider.perform = function(req)
+        if req.url:sub(1, #py_remote.base) == py_remote.base then
+            remote_requests[#remote_requests + 1] = { method = req.method or "POST", url = req.url }
+            return py_remote.http(req.method or "POST", req.url, json.encode(req.headers), req.body)
+        end
+        api_calls = api_calls + 1
+        -- The API provider stays rate limited: only the server makes progress.
+        return json.encode{ code = 429, body = '{"error":{"message":"slow down"}}' }
+    end
+    -- Run the server until it has nothing left, jumping its clock over the
+    -- pauses it takes after a failure.
+    local function serverRun()
+        local n = 0
+        while true do
+            if py_remote.step() then
+                n = n + 1
+            else
+                py_remote.advance(4000)
+                if not py_remote.step() then break end
+                n = n + 1
+            end
+        end
+        return n
+    end
+    local function button(dialog, text)
+        for _, row in ipairs(dialog.buttons or {}) do
+            for _, b in ipairs(row) do
+                if b.text == text then return b end
+            end
+        end
+    end
+
+    local function lines(tag, n)
+        local out = {}
+        for i = 1, n do
+            out[i] = string.format("Dòng %d của chương %s kể tiếp chuyện chiếc rương cũ trên gác.", i, tag)
+        end
+        return table.concat(out, "\n") .. "\n"
+    end
+    local texts = { x1 = lines("một", 12), x2 = lines("hai", 60), x3 = lines("ba", 12), x4 = "Hết." }
+    local order = { x1 = 1, x2 = 2, x3 = 3, x4 = 4, ["end"] = 5 }
+    local pages = { x1 = 1, x2 = 5, x3 = 20, x4 = 30 }
+    local ui = {
+        rolling = {},
+        menu = { registerToMainMenu = function() end },
+        doc_settings = { readSetting = function() return H end },
+        doc_props = { display_title = "Sách nạp ngoài" },
+        link = { addCurrentLocationToStack = function() end },
+        toc = { fillToc = function() end, toc = {
+            { title = "Một", xpointer = "x1", page = 1 }, { title = "Hai", xpointer = "x2", page = 5 },
+            { title = "Ba", xpointer = "x3", page = 20 }, { title = "Bốn", xpointer = "x4", page = 30 },
+        } },
+        document = {
+            file = "/books/r.epub",
+            getPageCount = function() return 32 end,
+            getPageFromXPointer = function(_, xp) return pages[xp] end,
+            getTextFromXPointers = function(_, a, b)
+                local out = {}
+                for i = order[a], order[b] - 1 do out[#out + 1] = texts["x" .. i] end
+                return table.concat(out)
+            end,
+            getXPointer = function() return "x1" end,
+            getPageXPointer = function() return "end" end,
+            gotoPage = function() end, gotoXPointer = function() end,
+            getTextFromPositions = function() return { pos1 = "end" } end,
+            compareXPointers = function() return 1 end,
+        },
+        getCurrentPage = function() return 2 end,
+        handleEvent = function() end,
+    }
+    settings_data = { base_url = "http://api.test/v1", model = "m1", api_key = "", preset = "ollama",
+                      rpm = 60, use_subprocess = false, ask_new_book = false, auto_brief = false,
+                      notify_threads = false, language = "tiếng Việt", json_mode = true,
+                      max_chapter_bytes = 2000, remote_url = "", remote_token = "tok" }
+
+    -- Chapter 1 was ingested locally; chapter 2 stopped after its first part.
+    Store.createBook(H, "Sách nạp ngoài", true, false)
+    Store.replaceChapters(H, Extractor.buildChapters(ui))
+    Store.saveChapterResult(H, 1, "done", "Chương một: Lan thấy cái rương.")
+    local client_tid = Store.addThread(H, 1.5, "Trong rương có gì?")
+    local parts2 = Extractor.splitText(texts.x2, 2000)
+    check(#parts2 >= 3, "remote: chapter 2 needs several parts")
+    Store.savePartial(H, 2, { done = 1, parts = #parts2, bytes = #texts.x2, max_bytes = 2000,
+                              summaries = { "Phần đầu chương hai." } })
+
+    local plugin = ReadAlong:new(pluginAttrs(ui))
+    plugin:setupBook()
+    runUntil(clock + 5)
+    check(plugin.active, "remote: book active")
+    eq(plugin.ingest.state, "quota", "remote: the API provider is stuck on a rate limit")
+
+    -- 10a. No server yet: the button asks for one, then checks it and asks to send.
+    plugin:ingestDialog()
+    local start = button(shown[#shown], "Nạp ngoài (máy chủ riêng)…")
+    check(start ~= nil, "remote: ingest dialog offers external ingest")
+    start.callback()
+    local server_dialog = shown[#shown]
+    eq(server_dialog.kind, "multiinputdialog", "remote: asks for the server first")
+    server_dialog.getFields = function() return { py_remote.base .. "/v1/", "tok" } end
+    button(server_dialog, "Lưu").callback()
+    eq(settings_data.remote_url, py_remote.base, "remote: /v1 and trailing slash dropped")
+    runUntil(clock + 2)
+    local confirm = shown[#shown]
+    eq(confirm.kind, "confirmbox", "remote: confirmation after the health check")
+    check(confirm.text:find("Gửi 3 chương", 1, true) ~= nil, "remote: counts pending chapters")
+    check(confirm.text:find("mock (m)", 1, true) ~= nil, "remote: names the server's engine")
+    check(confirm.text:find("phần chưa đọc", 1, true) ~= nil, "remote: warns that unread text is sent")
+    confirm.ok_callback()
+    -- While chapters are prepared and uploaded, no button restarts the API queue.
+    check(plugin.ingest.held, "remote: local queue held during the upload")
+    local api_before = api_calls
+    plugin.ingest:resume()
+    plugin.ingest:kick(0)
+    runUntil(clock + 5)
+    eq(api_calls, api_before, "remote: nothing sent to the API while uploading")
+    check(not plugin.ingest.held, "remote: hold lifted after the upload")
+    check(shown[#shown].text:find("Đã gửi 2 chương", 1, true) ~= nil, "remote: tiny chapter kept local, 2 sent")
+    local chs = Store.getChapters(H)
+    eq(chs[2].status, "remote", "remote: ch2 handed to the server")
+    eq(chs[3].status, "remote", "remote: ch3 handed to the server")
+    eq(chs[4].status, "done", "remote: tiny ch4 closed locally")
+    local job = Store.getRemoteJob(H)
+    check(job and job.job_id, "remote: job saved")
+    check(plugin.remote:statusText():find("0/2", 1, true) ~= nil, "remote: status line")
+    check(plugin.ingest:statusText():find("2 đang nạp ngoài", 1, true) ~= nil, "remote: ingest status counts them")
+    eq(plugin.ingest.state, "idle", "remote: local queue has nothing left")
+
+    -- The server runs the chain: chapter 2 resumes at part 2 with the right context.
+    local steps = serverRun()
+    eq(steps, #parts2 - 1 + 1, "remote: one request per remaining part")
+    local p1 = py_remote.prompt(1)
+    check(p1:find(string.format("(đoạn 2/%d của chương)", #parts2), 1, true) ~= nil, "remote: resumes at part 2")
+    check(p1:find("thread_id " .. client_tid .. ": Trong rương có gì?", 1, true) ~= nil,
+          "remote: threads open on the device are in the prompt")
+    check(p1:find("Chương một: Lan thấy cái rương.", 1, true) ~= nil, "remote: previous summary in the prompt")
+    check(p1:find(parts2[2], 1, true) ~= nil, "remote: part text is KOReader's own")
+
+    -- The plugin pulls and stores the results on its next poll.
+    runUntil(clock + 70)
+    chs = Store.getChapters(H)
+    eq(chs[2].status, "done", "remote: ch2 stored")
+    eq(chs[3].status, "done", "remote: ch3 stored")
+    check(chs[2].summary:find("^Phần đầu chương hai%.\n\n%[mock%] Hai") ~= nil, "remote: summary keeps the local part")
+    local threads = Store.getThreads(H)
+    local by_id = {}
+    for _, t in ipairs(threads) do by_id[t.id] = t end
+    eq(by_id[client_tid].status, "resolved", "remote: payoff for a device thread")
+    eq(by_id[client_tid].payoff_pos, 2, "remote: quote not found -> chapter start")
+    eq(#threads, 1 + (#parts2 - 1) + 1, "remote: one setup per remote part")
+    local job_resolved = 0
+    for _, t in ipairs(threads) do
+        if t.id ~= client_tid then
+            check(t.setup_pos > 2 and t.setup_pos < 4, "remote: setup located in its chapter")
+            if t.status == "resolved" then job_resolved = job_resolved + 1 end
+        end
+    end
+    eq(job_resolved, #parts2 - 1, "remote: payoffs for setups the server found map to local threads")
+    eq(Store.getRemoteJob(H), nil, "remote: job forgotten once complete")
+    eq(py_remote.jobs(), 0, "remote: server job deleted")
+    eq(remote_requests[#remote_requests].method, "DELETE", "remote: DELETE sent")
+    eq(shown[#shown].text, "Đã nhận xong dữ liệu nạp ngoài.", "remote: completion toast")
+    eq(#plugin.threads, #threads, "remote: plugin threads reloaded")
+
+    -- 10b. A chapter that keeps failing on the server comes back failed with its
+    -- finished parts saved, so the API can resume it later.
+    Store.savePartial(H, 2, nil)
+    Store.setChapterStatus(H, 2, "pending")
+    Store.setChapterStatus(H, 3, "pending")
+    local sent
+    plugin.remote:send(settings_data.remote_url, function(ok, n) sent = { ok, n } end)
+    runUntil(clock + 5)
+    eq(sent and sent[2], 2, "remote: resend")
+    local before_calls = py_remote.calls()
+    check(py_remote.step(), "remote: first part ok")
+    py_remote.fail("error", 3)
+    check(py_remote.step(), "remote: first failure")
+    check(not py_remote.step(), "remote: the server pauses before trying the part again")
+    serverRun()
+    eq(py_remote.calls() - before_calls, 1 + 3 + 1, "remote: 3 attempts, then the next chapter")
+    plugin:pullRemote()
+    runUntil(clock + 5)
+    chs = Store.getChapters(H)
+    eq(chs[2].status, "failed", "remote: failed chapter")
+    eq(chs[3].status, "done", "remote: next chapter still done")
+    local partial = Store.getPartial(H, 2)
+    eq(partial and partial.done, 1, "remote: finished part saved")
+    eq(partial and partial.max_bytes, 2000, "remote: saved with the split size")
+    local text2 = Extractor.chapterText(ui.document, chs[2])
+    check(Ingest.savedPartial(H, 2, text2, Extractor.splitText(text2, 2000), 2000) ~= nil,
+          "remote: the local queue accepts the saved parts")
+
+    -- 10c. Rate limit on the server, then the user cancels.
+    Store.setChapterStatus(H, 3, "pending")
+    plugin.remote:send(settings_data.remote_url, function() end)
+    runUntil(clock + 5)
+    py_remote.fail("rate", 1)
+    py_remote.step()
+    plugin:pullRemote()
+    runUntil(clock + 5)
+    check(plugin.remote:statusText(true):find("hết hạn mức", 1, true) ~= nil, "remote: server quota shown")
+    check(plugin.remote:statusText(true):find("[mock] rate", 1, true) ~= nil, "remote: server message shown")
+    -- Asking again while results are still being fetched or stored says so.
+    plugin.remote.poll_job = { cancel = function() end }
+    local before_note = #shown
+    plugin:pullRemote()
+    eq(shown[before_note + 1] and shown[before_note + 1].text, "Đang nhận kết quả, đợi một chút.",
+       "remote: busy pull gives feedback")
+    plugin.remote.poll_job = nil
+    plugin.remote.state = "applying"
+    plugin:pullRemote()
+    eq(shown[#shown].text, "Đang nhận kết quả, đợi một chút.", "remote: pull while storing gives feedback")
+    plugin.remote.state = "idle"
+    plugin:ingestDialog()
+    button(shown[#shown], "Hủy nạp ngoài").callback()
+    shown[#shown].ok_callback()
+    runUntil(clock + 5)
+    eq(Store.getChapters(H)[3].status, "pending", "remote: cancel hands the chapter back")
+    eq(Store.getRemoteJob(H), nil, "remote: cancelled job forgotten")
+    eq(py_remote.jobs(), 0, "remote: cancelled on the server")
+
+    -- 10d. The server lost the job: chapters go back to the local queue.
+    plugin.remote:send(settings_data.remote_url, function() end)
+    runUntil(clock + 5)
+    py_remote.drop(Store.getRemoteJob(H).job_id)
+    plugin:pullRemote()
+    runUntil(clock + 5)
+    eq(Store.getChapters(H)[3].status, "pending", "remote: lost job released")
+    eq(Store.getRemoteJob(H), nil, "remote: lost job forgotten")
+    plugin:pullRemote()
+    eq(shown[#shown].text, "Việc nạp ngoài đã kết thúc.", "remote: pull with no job gives feedback")
+
+    -- 10e. Wrong token and wrong address are reported.
+    local msg
+    Remote.check(py_remote.base, "bad", function(ok, m) msg = { ok, m } end)
+    runUntil(clock + 2)
+    check(msg[1] == false and msg[2]:find("token", 1, true) ~= nil, "remote: wrong token reported")
+    Remote.check("", nil, function(ok, m) msg = { ok, m } end)
+    eq(msg[1], false, "remote: empty address refused")
+    eq(Remote.baseUrl(" http://h:1/v1/ "), "http://h:1", "remote: base url normalised")
+
+    -- 10f. Only a chapter still waiting is handed over.
+    Store.setChapterStatus(H, 4, "done")
+    Store.markRemote(H, 4)
+    eq(Store.getChapters(H)[4].status, "done", "remote: a finished chapter is not handed over")
+
+    -- 10g. Storing a result fails half-way: the next attempt continues after the
+    -- parts already stored, so nothing is stored twice and no ref is lost.
+    local function sendAndFetch()
+        plugin.remote:send(settings_data.remote_url, function() end)
+        runUntil(clock + 5)
+        serverRun()
+        local job = Store.getRemoteJob(H)
+        local raw = py_remote.http("GET", py_remote.base .. "/v1/jobs/" .. job.job_id .. "?after=0",
+            json.encode{ Authorization = "Bearer tok" }, nil)
+        return Remote.parse(raw).data.results
+    end
+    local real_store = Ingest.storePart
+    local function failOn(n)
+        local calls = 0
+        Ingest.storePart = function(...)
+            calls = calls + 1
+            if calls == n then error("boom") end
+            return real_store(...)
+        end
+    end
+    Store.savePartial(H, 2, nil)
+    Store.setChapterStatus(H, 2, "pending")
+    Store.setChapterStatus(H, 3, "done")
+    local results = sendAndFetch()
+    local r1 = results[1]
+    eq(r1.idx, 2, "remote: chapter 2 result")
+    eq(#r1.parts, #parts2, "remote: all parts sent")
+    local t0 = #Store.getThreads(H)
+    failOn(2)
+    check(not pcall(plugin.remote.applyResult, plugin.remote, r1), "remote: apply fails on part 2")
+    local job = Store.getRemoteJob(H)
+    eq(job.progress and job.progress.parts, 1, "remote: progress kept after part 1")
+    eq(#Store.getThreads(H), t0 + 1, "remote: part 1 stored once")
+    Ingest.storePart = real_store
+    plugin.remote:applyResult(r1)
+    eq(#Store.getThreads(H), t0 + #parts2, "remote: resumed apply stores each part once")
+    eq(Store.getChapters(H)[2].status, "done", "remote: chapter done after the resumed apply")
+    local summary2 = Store.getChapters(H)[2].summary
+    eq(select(2, summary2:gsub("%[mock%]", "")), #parts2, "remote: one summary per part")
+    job = Store.getRemoteJob(H)
+    eq(job.progress, nil, "remote: progress cleared")
+    eq(job.applied, r1.seq, "remote: result marked stored")
+    plugin.remote:cancel()
+
+    -- A result that keeps failing is skipped: the chapter fails with its stored
+    -- parts saved, so the API continues after them.
+    Store.setChapterStatus(H, 2, "pending")
+    sendAndFetch()
+    t0 = #Store.getThreads(H)
+    failOn(2)
+    plugin:pullRemote()
+    runUntil(clock + 5)
+    Ingest.storePart = real_store
+    eq(Store.getChapters(H)[2].status, "failed", "remote: unstorable result -> chapter failed")
+    eq(#Store.getThreads(H), t0 + 1, "remote: the part stored before the failure is kept")
+    local p2 = Store.getPartial(H, 2)
+    eq(p2 and p2.done, 1, "remote: stored part saved as progress")
+    check(Ingest.savedPartial(H, 2, texts.x2, parts2, 2000) ~= nil, "remote: the API resumes after it")
+    eq(Store.getRemoteJob(H), nil, "remote: job finished after the skip")
+
+    plugin:onCloseDocument()
+    check(plugin.remote == nil, "remote: closed with the book")
+    runUntil(clock + 600)
+    Store.deleteBookData(H)
+    eq(Store.getRemoteJob(H), nil, "remote: deleted with the book data")
+    Provider.perform = base_perform
+end
+
 print(string.format("%d passed, %d failed", passed, failures))
 return failures == 0

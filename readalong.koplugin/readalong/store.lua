@@ -14,7 +14,7 @@ local Store = {}
 
 Store.path = DataStorage:getSettingsDir() .. "/readalong.sqlite3"
 
-local SCHEMA_VERSION = 2
+local SCHEMA_VERSION = 3
 local SCHEMA = [[
     CREATE TABLE IF NOT EXISTS books (
         hash            TEXT PRIMARY KEY,
@@ -69,6 +69,10 @@ local SCHEMA = [[
         tokens_in   INTEGER NOT NULL DEFAULT 0,
         tokens_out  INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (day, model)
+    );
+    CREATE TABLE IF NOT EXISTS remote_jobs (
+        book        TEXT PRIMARY KEY,
+        state       TEXT NOT NULL
     );
 ]]
 
@@ -157,7 +161,7 @@ end
 
 function Store.deleteBookData(hash)
     local conn = open()
-    for _, tbl in ipairs{ "chapters", "entities", "threads", "briefs" } do
+    for _, tbl in ipairs{ "chapters", "entities", "threads", "briefs", "remote_jobs" } do
         run(conn, "DELETE FROM " .. tbl .. " WHERE book = ?", hash)
     end
     run(conn, "DELETE FROM books WHERE hash = ?", hash)
@@ -234,6 +238,27 @@ function Store.bumpAttempts(hash, idx)
     return r and tonumber(r[1]) or 0
 end
 
+-- Hand a chapter to the external ingest, unless it is no longer waiting.
+function Store.markRemote(hash, idx)
+    local conn = open()
+    run(conn, "UPDATE chapters SET status = 'remote' WHERE book = ? AND idx = ? AND status = 'pending'",
+        hash, idx)
+    conn:close()
+end
+
+function Store.setChapterStatus(hash, idx, status)
+    local conn = open()
+    run(conn, "UPDATE chapters SET status = ? WHERE book = ? AND idx = ?", status, hash, idx)
+    conn:close()
+end
+
+-- Chapters handed to an external ingest server go back to the local queue.
+function Store.releaseRemote(hash)
+    local conn = open()
+    run(conn, "UPDATE chapters SET status = 'pending' WHERE book = ? AND status = 'remote'", hash)
+    conn:close()
+end
+
 function Store.resetFailed(hash)
     local conn = open()
     run(conn, [[UPDATE chapters SET status = 'pending', attempts = 0
@@ -245,7 +270,7 @@ function Store.chapterCounts(hash)
     local conn = open()
     local rs = rows(conn, "SELECT status, count(*) FROM chapters WHERE book = ? GROUP BY status", hash)
     conn:close()
-    local counts = { pending = 0, done = 0, failed = 0, total = 0 }
+    local counts = { pending = 0, done = 0, failed = 0, remote = 0, total = 0 }
     for _, r in ipairs(rs) do
         local n = tonumber(r[2]) or 0
         counts[r[1]] = n
@@ -350,6 +375,33 @@ function Store.getLastBrief(hash)
     conn:close()
     if not r then return nil end
     return { pos = tonumber(r[1]), created_at = tonumber(r[2]), text = r[3] }
+end
+
+-- External ingest job ------------------------------------------------------
+
+--[[ The book's job on an external ingest server ("Nạp ngoài"), as a table:
+{ url, job_id, applied (last result seq stored), refs (server setup ref ->
+local thread id), max_bytes, status, message, total, finished }. ]]
+function Store.getRemoteJob(hash)
+    local conn = open()
+    local r = rows(conn, "SELECT state FROM remote_jobs WHERE book = ?", hash)[1]
+    conn:close()
+    local state = r and JsonUtil.decode(r[1])
+    if type(state) ~= "table" then return nil end
+    return state
+end
+
+function Store.saveRemoteJob(hash, state)
+    local conn = open()
+    run(conn, "INSERT OR REPLACE INTO remote_jobs (book, state) VALUES (?, ?)",
+        hash, JsonUtil.encode(state) or "{}")
+    conn:close()
+end
+
+function Store.deleteRemoteJob(hash)
+    local conn = open()
+    run(conn, "DELETE FROM remote_jobs WHERE book = ?", hash)
+    conn:close()
 end
 
 -- Usage ---------------------------------------------------------------------

@@ -45,7 +45,7 @@ end
 
 -- Ask the queue to make progress. Cheap to call on every page turn.
 function Ingest:kick(delay)
-    if self.closed or self.job or self.stopped or self.timer_set then return end
+    if self.closed or self.job or self.stopped or self.held or self.timer_set then return end
     self:schedule(delay or 0)
 end
 
@@ -64,6 +64,30 @@ function Ingest:pause()
         UIManager:unschedule(self.tick_fn)
         self.timer_set = false
     end
+end
+
+--[[ Hand the queue over to the external ingest while it prepares and uploads:
+drop the request in flight and the chapter being worked on (its finished
+parts stay saved) and send nothing until release(). Unlike pause(), resume()
+does not lift a hold, so no button can start the queue on chapters that are
+about to be uploaded. ]]
+function Ingest:hold()
+    if self.job then
+        self.job.cancel()
+        self.job = nil
+    end
+    self.work = nil
+    self.held = true
+    self.state = "idle"
+    if self.timer_set then
+        UIManager:unschedule(self.tick_fn)
+        self.timer_set = false
+    end
+end
+
+function Ingest:release()
+    self.held = false
+    self:kick(0)
 end
 
 function Ingest:close()
@@ -100,7 +124,7 @@ end
 
 function Ingest:tick()
     self.timer_set = false
-    if self.closed or self.job or self.stopped then return end
+    if self.closed or self.job or self.stopped or self.held then return end
     if not self.plugin:isActive() then return end
     local now = os.time()
     if self.paused_until then
@@ -159,16 +183,24 @@ function Ingest:prepare(ch)
         summaries = {},
         strict = nil,   -- nil | "json" | "script": why the next request is a retry
     }
-    -- Pick up after the parts a previous session already paid for, as long
-    -- as the chapter is still split the same way.
-    local saved = Store.getPartial(self.plugin.book.hash, ch.idx)
-    if saved and saved.parts == #parts and saved.bytes == #text and saved.max_bytes == max_bytes
-        and type(saved.summaries) == "table" and tonumber(saved.done)
-        and saved.done >= 1 and saved.done < #parts and #saved.summaries == saved.done then
+    local saved = Ingest.savedPartial(self.plugin.book.hash, ch.idx, text, parts, max_bytes)
+    if saved then
         self.work.part_i = saved.done + 1
         self.work.summaries = saved.summaries
     end
     return true
+end
+
+-- The parts a previous session already paid for, as long as the chapter is
+-- still split the same way; nil otherwise.
+function Ingest.savedPartial(hash, idx, text, parts, max_bytes)
+    local saved = Store.getPartial(hash, idx)
+    if saved and saved.parts == #parts and saved.bytes == #text and saved.max_bytes == max_bytes
+        and type(saved.summaries) == "table" and tonumber(saved.done)
+        and saved.done >= 1 and saved.done < #parts and #saved.summaries == saved.done then
+        return saved
+    end
+    return nil
 end
 
 function Ingest:openThreads()
@@ -319,10 +351,23 @@ end
 
 function Ingest:applyPart(data)
     local w = self.work
-    local hash = self.plugin.book.hash
-    local idx = w.ch.idx
     w.summaries[#w.summaries + 1] = RaUtil.trim(data.summary)
+    local known = {}
+    for _, t in ipairs(w.open_threads or {}) do known[t.id] = true end
+    Ingest.storePart(self.plugin.book.hash, w.ch.idx, w.text, w.offsets, data, function(p)
+        local id = tonumber(p.thread_id)
+        if id and known[id] then
+            known[id] = nil
+            return id
+        end
+    end)
+end
 
+--[[ Store one part's entities, payoffs and setups. Shared with the external
+ingest (remote.lua). resolve(payoff) returns the local id of the thread the
+payoff closes, or nil to ignore it; on_setup(setup, id) is told the local id
+of every setup stored. ]]
+function Ingest.storePart(hash, idx, text, offsets, data, resolve, on_setup)
     if type(data.entities) == "table" then
         for i, e in ipairs(data.entities) do
             if i > Ingest.MAX_ENTITIES then break end
@@ -338,15 +383,14 @@ function Ingest:applyPart(data)
     -- Payoffs first, so a setup created by this same part cannot be closed
     -- by a hallucinated id.
     if type(data.payoffs) == "table" then
-        local known = {}
-        for _, t in ipairs(w.open_threads or {}) do known[t.id] = true end
         for _, p in ipairs(data.payoffs) do
-            local id = type(p) == "table" and tonumber(p.thread_id)
-            if id and known[id] and type(p.text) == "string" and RaUtil.trim(p.text) ~= "" then
-                -- Quote not found: anchor to the chapter start rather than drop it.
-                local frac = Extractor.locate(w.text, p.quote, w.offsets) or 0
-                Store.resolveThread(hash, id, idx + frac, RaUtil.truncate(RaUtil.trim(p.text), 600))
-                known[id] = nil
+            if type(p) == "table" and type(p.text) == "string" and RaUtil.trim(p.text) ~= "" then
+                local id = resolve(p)
+                if id then
+                    -- Quote not found: anchor to the chapter start rather than drop it.
+                    local frac = Extractor.locate(text, p.quote, offsets) or 0
+                    Store.resolveThread(hash, id, idx + frac, RaUtil.truncate(RaUtil.trim(p.text), 600))
+                end
             end
         end
     end
@@ -355,8 +399,9 @@ function Ingest:applyPart(data)
         for i, s in ipairs(data.setups) do
             if i > Ingest.MAX_SETUPS then break end
             if type(s) == "table" and type(s.text) == "string" and RaUtil.trim(s.text) ~= "" then
-                local frac = Extractor.locate(w.text, s.quote, w.offsets) or 0
-                Store.addThread(hash, idx + frac, RaUtil.truncate(RaUtil.trim(s.text), 400))
+                local frac = Extractor.locate(text, s.quote, offsets) or 0
+                local id = Store.addThread(hash, idx + frac, RaUtil.truncate(RaUtil.trim(s.text), 400))
+                if on_setup then on_setup(s, id) end
             end
         end
     end
@@ -416,6 +461,7 @@ function Ingest:statusText()
     local c = Store.chapterCounts(self.plugin.book.hash)
     local line = string.format("Đã nạp %d/%d chương", c.done, c.total)
     if c.failed > 0 then line = line .. string.format(", %d lỗi", c.failed) end
+    if c.remote > 0 then line = line .. string.format(", %d đang nạp ngoài", c.remote) end
     local w = self.work
     if w and #w.parts > 1 then
         line = line .. string.format(", chương “%s”: xong %d/%d phần",

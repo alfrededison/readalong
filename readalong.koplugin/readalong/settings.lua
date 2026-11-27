@@ -41,6 +41,8 @@ Settings.DEFAULTS = {
     notify_threads = true,
     use_subprocess = true,
     max_chapter_bytes = 60000,  -- longer chapters are sent in several parts
+    remote_url = "",            -- external ingest server ("Nạp ngoài")
+    remote_token = "",
 }
 
 function Settings:open()

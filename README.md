@@ -8,6 +8,7 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
 - **Cài cắm và giải đáp.** Khi nạp từng chương, AI ghi lại chỗ tác giả để ngỏ và chỗ giải đáp. Đọc tới trang có lời giải đáp, plugin báo và cho xem lại chi tiết đã cài cắm, kèm nút nhảy về.
 - **Chống spoil theo từng sách.** Mặc định tắt: chỉ phần đã đọc (cộng một chương kế tiếp) được gửi đi, và mọi dữ liệu được lọc theo vị trí đọc trước khi tới model. Bật lên: nạp cả cuốn, chỗ "hồi sau sẽ rõ" có thể xem lời giải ngay.
 - **Nạp nền, có giới hạn tốc độ.** Mặc định 6 request mỗi phút, tự lùi khi gặp lỗi 429, tạm dừng khi mất mạng, dừng hẳn khi key sai.
+- **Nạp ngoài.** Gửi các chương chưa nạp tới máy chủ riêng chạy trên máy tính. Máy chủ nạp bằng Claude Code (gói Claude Pro/Max), Codex (tài khoản ChatGPT) hoặc một API bất kỳ. Plugin tự kéo kết quả về mỗi khi có mạng.
 
 ## Cài đặt
 
@@ -18,6 +19,33 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
    - **Địa chỉ, model, API key**: dán key, sửa tên model nếu cần.
    - **Thử kết nối**.
 4. Quay lại menu, tích **Dùng cho sách này**. Từ cuốn sau, plugin sẽ tự hỏi khi mở sách mới.
+
+## Nạp ngoài bằng máy chủ riêng
+
+Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã trả tiền, thay vì tốn hạn mức API. Nhắc lại và các tính năng khác vẫn dùng nhà cung cấp API trong Cài đặt.
+
+1. Trên máy tính (Python 3, không cần cài thêm thư viện):
+
+   ```
+   python3 server/readalong_server.py --engine claude --model sonnet
+   python3 server/readalong_server.py --engine codex
+   ```
+
+   - `claude`: cần Claude Code đã đăng nhập. `--model` nhận `haiku`, `sonnet`, `opus` hoặc tên model đầy đủ.
+   - `codex`: cần Codex CLI đã đăng nhập. Máy chủ bỏ qua `~/.codex/config.toml`. Nếu không truyền `--model`, Codex dùng model mặc định của tài khoản ChatGPT.
+   - `openai`: `--base-url`, `--model`, `--api-key-env TÊN_BIẾN_MÔI_TRƯỜNG`. Dùng khi đặt máy chủ trên mạng với API key.
+
+   Khi khởi động, máy chủ in địa chỉ và mã truy cập để nhập vào plugin, ví dụ `http://192.168.1.5:8787`. Không truyền `--token` thì máy chủ tự tạo một mã ngẫu nhiên và giữ nguyên qua các lần chạy (trong `~/.readalong-server/token`). Việc nạp được lưu trong `~/.readalong-server`, nên tắt máy chủ rồi chạy lại thì nó làm tiếp.
+2. Trong plugin: **Cài đặt** → **Máy chủ nạp ngoài**, nhập địa chỉ và mã, bấm **Thử**.
+3. Mở sách → **Trạng thái nạp sách** → **Nạp ngoài (máy chủ riêng)…** → **Gửi**.
+
+Plugin tự cắt chương và lấy text như khi nạp qua API, rồi gửi cả phần chưa đọc lên máy chủ. Dữ liệu nhận về vẫn được lọc theo vị trí đọc như bình thường. Kết quả về dần mỗi lần plugin hỏi máy chủ, khoảng một phút một lần khi sách đang mở. Đóng sách hay tắt máy đọc giữa chừng cũng được, mở sách lại là plugin hỏi tiếp.
+
+- Chương nào lỗi trên máy chủ sẽ có trạng thái "lỗi"; **Nạp lại các chương bị lỗi** sẽ nạp tiếp qua API từ phần còn dang dở.
+- Claude Code hoặc Codex báo hết hạn mức: máy chủ tự chờ rồi thử lại, plugin hiện thông báo trong Trạng thái nạp sách.
+- **Hủy nạp ngoài** trả các chương chưa nhận về hàng đợi API.
+
+Gói Claude và ChatGPT chỉ dành cho bạn dùng: đừng mở máy chủ ra internet hay cho người khác dùng chung, và giữ kín mã truy cập. Máy chủ và plugin nói chuyện bằng HTTP thường, không mã hóa, nên chỉ dùng trong mạng nhà. Codex ở chế độ chỉ đọc vẫn đọc được file trên máy chạy máy chủ, nên chỉ gửi sách bạn tin tưởng khi dùng `--engine codex`.
 
 Mọi nhà cung cấp đều được gọi qua chuẩn OpenAI-compatible (`/chat/completions`). Tên model mặc định trong các preset có thể đã cũ; hãy kiểm tra trang của nhà cung cấp.
 
@@ -64,13 +92,20 @@ Khi lỗi, xem `crash.log` trong thư mục koreader (trên Android: `adb logcat
 | `readalong/prompts.lua` | Prompt |
 | `readalong/resume.lua` | Dựng bản nhắc lại |
 | `readalong/threads.lua` | Logic cài cắm–giải đáp |
+| `readalong/remote.lua` | Nạp ngoài: gửi chương lên máy chủ, nhận kết quả |
+| `server/readalong_server.py` | Máy chủ nạp ngoài (HTTP, hàng đợi, lưu đĩa) |
+| `server/chain.py` | Chuỗi nạp chương phía máy chủ, prompt giống `prompts.lua` |
+| `server/engines.py` | Claude Code, Codex, API OpenAI-compatible |
 
 ## Chạy test
 
 ```
 pip install lupa
 python3 tests/run_tests.py
+python3 tests/test_server.py
 ```
+
+`test_server.py` kiểm tra máy chủ nạp ngoài, gồm việc so prompt phía máy chủ với `prompts.lua` từng ký tự. Sửa prompt chương ở một bên thì phải sửa cả bên kia.
 
 Chạy cả plugin trên một file PDF (cần `pip install pymupdf`):
 

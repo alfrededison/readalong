@@ -100,5 +100,50 @@ if args.book:
         G.py_live = lua.table_from({**live, "post": http_post})
     suite = "pdf_book.lua"
 
+if not args.book:
+    # A real ingest server (mock engine) for the external ingest tests. Its
+    # worker is stepped from Lua so the run stays deterministic.
+    import threading
+    from http.server import ThreadingHTTPServer
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
+    import engines, readalong_server
+    readalong_server.log = lambda *a: None
+    mock = engines.MockEngine()
+    server_clock = [1000.0]
+    jobs = readalong_server.Jobs(tempfile.mkdtemp(), mock, clock=lambda: server_clock[0])
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), readalong_server.make_handler(
+        jobs, "tok", {"name": "readalong-server", "engine": "mock", "model": "m"}))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def remote_http(method, url, headers_json, body):
+        req = urllib.request.Request(url, method=method,
+                                     data=body.encode("utf-8") if body is not None else None)
+        for k, v in json.loads(headers_json).items():
+            if k.lower() != "content-length":
+                req.add_header(k, v)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return json.dumps({"code": r.status, "body": r.read().decode("utf-8")})
+        except urllib.error.HTTPError as e:
+            return json.dumps({"code": e.code, "body": e.read().decode("utf-8", "replace")})
+        except Exception as e:
+            return json.dumps({"network_error": str(e)})
+
+    def remote_fail(kind, n):
+        for _ in range(int(n)):
+            mock.script.append(engines.Answer(False, kind=kind, message="[mock] %s" % kind))
+
+    G.py_remote = lua.table_from({
+        "base": "http://127.0.0.1:%d" % httpd.server_address[1],
+        "http": remote_http,
+        "step": lambda: jobs.step(),
+        "fail": remote_fail,
+        "prompt": lambda i: mock.calls[int(i) - 1][1] if 0 < int(i) <= len(mock.calls) else None,
+        "calls": lambda: len(mock.calls),
+        "drop": lambda jid: jobs.delete(jid),
+        "jobs": lambda: len(jobs.jobs),
+        "advance": lambda sec: server_clock.__setitem__(0, server_clock[0] + float(sec)),
+    })
+
 ok = lua.execute(open(os.path.join(G.TESTDIR, suite), encoding="utf-8").read())
 sys.exit(0 if ok else 1)

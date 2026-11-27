@@ -32,6 +32,7 @@ local Ingest = require("readalong/ingest")
 local Prompts = require("readalong/prompts")
 local Provider = require("readalong/provider")
 local RaUtil = require("readalong/rautil")
+local Remote = require("readalong/remote")
 local Resume = require("readalong/resume")
 local Settings = require("readalong/settings")
 local Store = require("readalong/store")
@@ -148,11 +149,14 @@ function ReadAlong:activate(check_resume)
     self.notified = {}
     if self.ingest then self.ingest:close() end
     self.ingest = Ingest:new(self)
+    if self.remote then self.remote:close() end
+    self.remote = Remote:new(self)
     self.active = true
     if check_resume then
         self:maybeBrief(self.book.last_closed_at)
     end
     self.ingest:kick(3)
+    self.remote:start()
 end
 
 function ReadAlong:deactivate()
@@ -160,6 +164,10 @@ function ReadAlong:deactivate()
     if self.ingest then
         self.ingest:close()
         self.ingest = nil
+    end
+    if self.remote then
+        self.remote:close()
+        self.remote = nil
     end
     if self.brief_job then
         self.brief_job.cancel()
@@ -199,6 +207,7 @@ function ReadAlong:onResume()
         if self.active then
             self:maybeBrief(since)
             if self.ingest then self.ingest:kick(3) end
+            if self.remote then self.remote:start() end
         end
     end)
 end
@@ -352,6 +361,18 @@ end
 function ReadAlong:onChapterIngested()
     if not self.active then return end
     self.threads = Store.getThreads(self.hash)
+end
+
+-- The external ingest job is over: every result stored (finished = true), or
+-- the server no longer has it. Chapters it did not deliver are back in the
+-- local queue either way.
+function ReadAlong:onRemoteEnded(finished)
+    if finished then
+        self:toast(_("Đã nhận xong dữ liệu nạp ngoài."), 4)
+    else
+        self:alert("remote_gone", _("Máy chủ nạp ngoài không còn việc nạp của sách này. Các chương chưa nhận được sẽ nạp tiếp qua nhà cung cấp API."))
+    end
+    if self.ingest then self.ingest:kick(1) end
 end
 
 -- Threads UI ----------------------------------------------------------------
@@ -708,37 +729,177 @@ end
 function ReadAlong:ingestDialog()
     local dialog
     local paused = self.ingest and self.ingest.stopped
-    dialog = ButtonDialog:new{
-        title = self.ingest and self.ingest:statusText() or "",
-        title_align = "center",
-        buttons = {
-            { { text = paused and _("Tiếp tục nạp") or _("Tạm dừng nạp"), callback = function()
-                UIManager:close(dialog)
-                if not self.ingest then return end
-                if paused then self.ingest:resume() else self.ingest:pause() end
-            end } },
-            { { text = _("Nạp lại các chương bị lỗi"), callback = function()
-                UIManager:close(dialog)
-                Store.resetFailed(self.hash)
-                if self.ingest then self.ingest:resume() end
-            end } },
-            { { text = _("Xóa dữ liệu AI của sách này"), callback = function()
-                UIManager:close(dialog)
-                UIManager:show(ConfirmBox:new{
-                    text = _("Xóa tóm tắt, nhân vật và các chi tiết cài cắm đã lưu cho sách này?"),
-                    ok_text = _("Xóa"),
-                    ok_callback = function()
-                        self:deactivate()
-                        Store.deleteBookData(self.hash)
-                        self.book = nil
-                        self.chapters = nil
-                        self.threads = nil
-                    end,
-                })
-            end } },
+    local title = self.ingest and self.ingest:statusText() or ""
+    local remote_line = self.remote and self.remote:statusText(true)
+    if remote_line then title = title .. "\n\n" .. remote_line end
+    local buttons = {
+        { { text = paused and _("Tiếp tục nạp") or _("Tạm dừng nạp"), callback = function()
+            UIManager:close(dialog)
+            if not self.ingest then return end
+            if paused then self.ingest:resume() else self.ingest:pause() end
+        end } },
+        { { text = _("Nạp lại các chương bị lỗi"), callback = function()
+            UIManager:close(dialog)
+            Store.resetFailed(self.hash)
+            if self.ingest then self.ingest:resume() end
+        end } },
+    }
+    if self.remote and Store.getRemoteJob(self.hash) then
+        buttons[#buttons + 1] = { { text = _("Nhận kết quả nạp ngoài ngay"), callback = function()
+            UIManager:close(dialog)
+            self:pullRemote()
+        end } }
+        buttons[#buttons + 1] = { { text = _("Hủy nạp ngoài"), callback = function()
+            UIManager:close(dialog)
+            UIManager:show(ConfirmBox:new{
+                text = _("Ngừng nhận kết quả từ máy chủ nạp ngoài? Các chương chưa nhận sẽ nạp tiếp qua nhà cung cấp API."),
+                ok_text = _("Ngừng"),
+                ok_callback = function()
+                    if not self.remote then return end
+                    self.remote:cancel()
+                    if self.ingest then self.ingest:kick(1) end
+                end,
+            })
+        end } }
+    elseif self.remote and not self.remote:busy() then
+        buttons[#buttons + 1] = { { text = _("Nạp ngoài (máy chủ riêng)…"), callback = function()
+            UIManager:close(dialog)
+            self:startRemote()
+        end } }
+    end
+    buttons[#buttons + 1] = { { text = _("Xóa dữ liệu AI của sách này"), callback = function()
+        UIManager:close(dialog)
+        UIManager:show(ConfirmBox:new{
+            text = _("Xóa tóm tắt, nhân vật và các chi tiết cài cắm đã lưu cho sách này?"),
+            ok_text = _("Xóa"),
+            ok_callback = function()
+                if self.remote then self.remote:cancel() end
+                self:deactivate()
+                Store.deleteBookData(self.hash)
+                self.book = nil
+                self.chapters = nil
+                self.threads = nil
+            end,
+        })
+    end } }
+    dialog = ButtonDialog:new{ title = title, title_align = "center", buttons = buttons }
+    UIManager:show(dialog)
+end
+
+-- External ingest ("Nạp ngoài") ----------------------------------------------
+
+-- Check the server, say what will be sent, then extract and upload.
+function ReadAlong:startRemote()
+    local url = Settings:get("remote_url")
+    if Remote.baseUrl(url) == "" then
+        self:editRemoteServer(nil, function() self:startRemote() end)
+        return
+    end
+    if not self.remote then return end
+    local count = #self.remote:pendingChapters()
+    if count == 0 then
+        self:info(_("Không còn chương nào chờ nạp."), 3)
+        return
+    end
+    if not NetworkMgr:isConnected() then
+        self:info(_("Cần kết nối mạng để gửi tới máy chủ nạp ngoài."))
+        return
+    end
+    local wait = InfoMessage:new{ text = _("Đang kiểm tra máy chủ nạp ngoài…") }
+    UIManager:show(wait)
+    Remote.check(url, nil, function(ok, info)
+        UIManager:close(wait)
+        if not ok then
+            self:info(_("Không dùng được máy chủ nạp ngoài.") .. "\n\n" .. info
+                .. "\n\n" .. _("Kiểm tra máy chủ đang chạy và địa chỉ trong Cài đặt → Máy chủ nạp ngoài."))
+            return
+        end
+        if not self.remote then return end
+        local engine = tostring(info.engine or "?")
+        if type(info.model) == "string" and info.model ~= "" then engine = engine .. " (" .. info.model .. ")" end
+        local text = string.format(_("Gửi %d chương chưa nạp tới máy chủ %s? Máy chủ nạp bằng %s. Plugin nhận kết quả khi sách đang mở và có mạng; đóng sách thì lần mở sau nhận tiếp."),
+            count, Remote.baseUrl(url), engine)
+        if not self.book.spoil then
+            text = text .. "\n\n" .. _("Cả phần chưa đọc cũng được gửi đi. Plugin vẫn chỉ cho bạn xem những gì đã đọc tới.")
+        end
+        UIManager:show(ConfirmBox:new{
+            text = text,
+            ok_text = _("Gửi"),
+            ok_callback = function() self:sendRemote(url) end,
+        })
+    end)
+end
+
+function ReadAlong:sendRemote(url)
+    if not self.remote then return end
+    local wait = InfoMessage:new{ text = _("Đang chuẩn bị và gửi các chương…\n(có thể mất một lúc với sách dài)") }
+    UIManager:show(wait)
+    self.remote:send(url, function(ok, info)
+        UIManager:close(wait)
+        if not ok then
+            self:info(_("Gửi tới máy chủ nạp ngoài thất bại.") .. "\n\n" .. tostring(info))
+        elseif info == 0 then
+            self:info(_("Không còn chương nào cần gửi."), 3)
+        else
+            self:info(string.format(_("Đã gửi %d chương. Kết quả về dần trong lúc bạn đọc; xem tiến độ ở Trạng thái nạp sách."), info))
+        end
+    end)
+end
+
+function ReadAlong:pullRemote()
+    if not self.remote then return end
+    self.remote:poll(function(ok, info)
+        if ok == nil then
+            self:toast(info)
+        elseif not ok then
+            self:info(tostring(info))
+        elseif info == 0 then
+            self:toast(_("Chưa có kết quả mới."))
+        else
+            self:toast(string.format(_("Đang nhận %d chương từ máy chủ."), info))
+        end
+    end)
+end
+
+-- Server address and token. after_save runs once the settings are saved.
+function ReadAlong:editRemoteServer(touchmenu_instance, after_save)
+    local dialog
+    dialog = MultiInputDialog:new{
+        title = _("Máy chủ nạp ngoài"),
+        fields = {
+            { description = _("Địa chỉ máy chủ (in ra khi máy chủ khởi động)"), text = Settings:get("remote_url"),
+              hint = "http://192.168.1.5:8787" },
+            { description = _("Mã truy cập (--token của máy chủ, để trống nếu không đặt)"),
+              text = Settings:get("remote_token"), hint = "" },
         },
+        buttons = { {
+            { text = _("Hủy"), id = "close", callback = function() UIManager:close(dialog) end },
+            { text = _("Thử"), callback = function()
+                local fields = dialog:getFields()
+                Remote.check(fields[1], RaUtil.trim(fields[2]), function(ok, info)
+                    if ok then
+                        local engine = tostring(info.engine or "?")
+                        if type(info.model) == "string" and info.model ~= "" then
+                            engine = engine .. " (" .. info.model .. ")"
+                        end
+                        self:info(_("Kết nối tốt. Máy chủ nạp bằng ") .. engine, 4)
+                    else
+                        self:info(_("Không kết nối được.") .. "\n\n" .. info)
+                    end
+                end)
+            end },
+            { text = _("Lưu"), is_enter_default = true, callback = function()
+                local fields = dialog:getFields()
+                Settings:set("remote_url", Remote.baseUrl(fields[1]))
+                Settings:set("remote_token", RaUtil.trim(fields[2]))
+                UIManager:close(dialog)
+                if touchmenu_instance then touchmenu_instance:updateItems() end
+                if after_save and Remote.baseUrl(fields[1]) ~= "" then after_save() end
+            end },
+        } },
     }
     UIManager:show(dialog)
+    dialog:onShowKeyboard()
 end
 
 -- Menu ----------------------------------------------------------------------
@@ -822,6 +983,16 @@ function ReadAlong:settingsMenu()
                 self:editNumber(_("Giá token đầu ra (USD mỗi triệu token)"), "price_out", tm, 0, 1000)
             end,
             help_text = _("Chạm để sửa giá đầu vào, giữ để sửa giá đầu ra."),
+            separator = true,
+        },
+        {
+            text_func = function()
+                local url = Settings:get("remote_url")
+                return _("Máy chủ nạp ngoài") .. (url ~= "" and (": " .. url) or "")
+            end,
+            keep_menu_open = true,
+            callback = function(tm) self:editRemoteServer(tm) end,
+            help_text = _("Máy chủ riêng (server/readalong_server.py) nạp sách bằng Claude Code, Codex hoặc API. Dùng nút Nạp ngoài trong Trạng thái nạp sách."),
             separator = true,
         },
         toggle(_("Tự nhắc lại khi quay lại đọc"), "auto_brief"),

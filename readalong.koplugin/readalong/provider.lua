@@ -57,9 +57,9 @@ function Provider.perform(req)
         socketutil:set_timeout(Provider.BLOCK_TIMEOUT, Provider.TOTAL_TIMEOUT)
         local code, headers, status = socket.skip(1, requester.request{
             url = req.url,
-            method = "POST",
+            method = req.method or "POST",
             headers = req.headers,
-            source = ltn12.source.string(req.body),
+            source = req.body and ltn12.source.string(req.body) or nil,
             sink = ltn12.sink.table(sink),
         })
         socketutil:reset_timeout()
@@ -78,7 +78,7 @@ function Provider.perform(req)
     return JsonUtil.encode(out) or '{"network_error":"encode failed"}'
 end
 
-local function errorMessage(body)
+function Provider.errorMessage(body)
     local data = JsonUtil.decode(body)
     if type(data) == "table" then
         -- Gemini's compat endpoint may wrap the error object in an array.
@@ -140,7 +140,7 @@ function Provider.parse(raw)
         end
         return { ok = true, text = text, usage = usage }
     end
-    local message = errorMessage(res.body)
+    local message = Provider.errorMessage(res.body)
     local kind
     if code == 401 or code == 402 or code == 403 then
         kind = "auth"
