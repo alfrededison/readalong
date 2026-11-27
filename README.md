@@ -20,6 +20,22 @@ Plugin KOReader: bạn vẫn tự đọc, AI đọc cùng và nhắc lại đún
    - **Thử kết nối**.
 4. Quay lại menu, tích **Dùng cho sách này**. Từ cuốn sau, plugin sẽ tự hỏi khi mở sách mới.
 
+Plugin nhớ key riêng cho từng nhà cung cấp: đổi nhà cung cấp là key tương ứng tự điền vào.
+
+### Cài bằng script, nạp sẵn key
+
+Chép `.env.example` thành `.env`, điền key của những nhà cung cấp bạn dùng, rồi:
+
+```
+python3 install.py                                   # máy Android/Boox qua adb
+python3 install.py --serial 6C1E1848                 # khi cắm nhiều máy
+python3 install.py --dest /Volumes/KOBOeReader/.adds/koreader   # máy đọc cắm dạng ổ đĩa
+```
+
+Script chép plugin kèm file `keys.env` chỉ chứa các key trên. Lần khởi động KOReader kế tiếp, plugin lưu key cho từng nhà cung cấp rồi xóa `keys.env`. Không dùng script thì tự chép `keys.env` (cùng định dạng với `.env.example`) vào thư mục `readalong.koplugin` trên máy đọc cũng được.
+
+Cho tới lần mở KOReader kế tiếp, `keys.env` nằm trong bộ nhớ máy đọc dạng văn bản thường, app nào có quyền đọc bộ nhớ cũng đọc được: mở KOReader ngay sau khi cài.
+
 ## Nạp ngoài bằng máy chủ riêng
 
 Dùng khi muốn nạp cả cuốn bằng gói Claude hoặc ChatGPT bạn đã trả tiền, thay vì tốn hạn mức API. Nhắc lại và các tính năng khác vẫn dùng nhà cung cấp API trong Cài đặt.
@@ -76,7 +92,7 @@ Khi lỗi, xem `crash.log` trong thư mục koreader (trên Android: `adb logcat
 - Vị trí cài cắm và giải đáp chính xác tới mức trang, không tới từng dòng.
 - Chỉ có handler OpenAI-compatible. Chưa có handler API gốc của Anthropic và Gemini.
 - Chưa có note từ highlight.
-- API key lưu dạng văn bản thường trong `settings/readalong.lua`.
+- API key (của mọi nhà cung cấp đã nhập) lưu dạng văn bản thường trong `settings/readalong.lua`.
 
 ## Cấu trúc
 

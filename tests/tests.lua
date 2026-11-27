@@ -130,6 +130,53 @@ do
     check(Settings:isConfigured(), "custom preset configured without key")
     settings_data.preset = "gemini"
     check(not Settings:isConfigured(), "gemini needs a key")
+
+    settings_data = { preset = "gemini", api_key = "g-key", api_keys = { openrouter = "or-key" } }
+    Settings:applyPreset("openrouter")
+    eq(settings_data.api_key, "or-key", "switching preset loads its stored key")
+    Settings:applyPreset("deepseek")
+    eq(settings_data.api_key, "", "preset without a stored key starts empty")
+    Settings:applyPreset("gemini")
+    eq(settings_data.api_key, "g-key", "switching back restores the earlier key")
+
+    local env_path = os.tmpname()
+    local f = io.open(env_path, "w")
+    f:write('# keys\nGEMINI_API_KEY="g-new"\nexport OPENROUTER_API_KEY=or-new\nOTHER_SECRET=x\nDEEPSEEK_API_KEY=\n')
+    f:close()
+    settings_data = { preset = "gemini", api_key = "g-old", api_keys = { deepseek = "ds-old" } }
+    eq(Settings:importKeys(env_path), 2, "importKeys: counts known non-empty keys")
+    eq(settings_data.api_key, "g-new", "importKeys: active preset gets its new key")
+    eq(settings_data.api_keys.openrouter, "or-new", "importKeys: export prefix accepted")
+    eq(settings_data.api_keys.deepseek, "ds-old", "importKeys: empty value keeps the stored key")
+    check(io.open(env_path, "r") == nil, "importKeys: file deleted after import")
+    eq(Settings:importKeys(env_path), 0, "importKeys: no file, nothing imported")
+
+    -- BOM, CRLF and comments, on a file that cannot be deleted.
+    f = io.open(env_path, "w")
+    f:write("\239\187\191GEMINI_API_KEY=g2 # mine\r\nOPENROUTER_API_KEY='or-2'\r\n")
+    f:close()
+    local real_remove = os.remove
+    os.remove = function() return nil, "read-only" end
+    settings_data = { preset = "openrouter", api_key = "" }
+    local n, err = Settings:importKeys(env_path)
+    eq(n, 2, "importKeys: BOM and CRLF")
+    eq(err, "read-only", "importKeys: delete failure reported")
+    eq(settings_data.api_keys.gemini, "g2", "importKeys: trailing comment dropped")
+    eq(settings_data.api_key, "or-2", "importKeys: quoted value")
+    settings_data.api_key = "edited-in-menu"
+    eq(Settings:importKeys(env_path), 0, "importKeys: undeletable file not imported twice")
+    eq(settings_data.api_key, "edited-in-menu", "importKeys: menu edit kept")
+    f = io.open(env_path, "a")
+    f:write("OPENROUTER_API_KEY=or-3\n")
+    f:close()
+    eq(Settings:importKeys(env_path), 3, "importKeys: changed file imported again")
+    os.remove = real_remove
+    eq(Settings:importKeys(env_path), 0, "importKeys: unchanged file deleted once deletable")
+    eq(settings_data.keys_env_sum, nil, "importKeys: checksum cleared after the delete")
+    f = io.open(env_path, "w")
+    f:write("GEMINI_API_KEY=g2 # mine\r\nOPENROUTER_API_KEY='or-2'\r\nOPENROUTER_API_KEY=or-3\n")
+    f:close()
+    eq(Settings:importKeys(env_path), 3, "importKeys: same file installed again is imported")
 end
 
 -- 5. Threads ------------------------------------------------------------------------
@@ -560,6 +607,18 @@ end
 -- 8. main.lua smoke test with stubbed widgets -------------------------------------------
 do
     local shown = installUiStubs()
+    -- keys.env next to main.lua is imported when KOReader loads the file.
+    local keys_env = PLUGIN .. "/keys.env"
+    local f = io.open(keys_env, "w")
+    f:write("GEMINI_API_KEY=g-load\n")
+    f:close()
+    settings_data = { preset = "gemini", api_key = "" }
+    local ok, load_err = pcall(dofile, PLUGIN .. "/main.lua")
+    os.remove(keys_env)
+    check(ok, "main: loads with a keys.env present " .. tostring(load_err))
+    eq(settings_data.api_key, "g-load", "main: keys.env imported when main.lua loads")
+    check(io.open(keys_env, "r") == nil, "main: keys.env deleted")
+
     local ReadAlong = dofile(PLUGIN .. "/main.lua")
 
     local pages = { s1 = 1, s2 = 11, s3 = 31 }
@@ -597,6 +656,17 @@ do
     local plugin = ReadAlong:new(pluginAttrs(ui))
     check(plugin.db_ok, "main: database opened")
     check(menu_host.plugin == plugin, "main: menu registered")
+
+    -- A key saved in the provider dialog is filed under its preset.
+    plugin:editProvider()
+    local provider_dialog = shown[#shown]
+    eq(provider_dialog.kind, "multiinputdialog", "main: provider dialog shown")
+    provider_dialog.getFields = function() return { "http://ollama.test/v1", "m1", " ollama-key " } end
+    provider_dialog.buttons[1][2].callback()
+    Settings:applyPreset("gemini")
+    Settings:applyPreset("ollama")
+    eq(settings_data.api_key, "ollama-key", "main: key saved in the dialog survives a preset switch")
+    settings_data.base_url, settings_data.model, settings_data.api_key = "http://ollama.test/v1", "m1", ""
 
     -- New book + configured provider => the user is asked.
     plugin:setupBook()

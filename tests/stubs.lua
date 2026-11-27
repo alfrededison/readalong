@@ -36,6 +36,7 @@ package.loaded["luasettings"] = {
         return {
             readSetting = function(_, k) return settings_data[k] end,
             saveSetting = function(_, k, v) settings_data[k] = v end,
+            delSetting = function(_, k) settings_data[k] = nil end,
             flush = function() end,
         }
     end,

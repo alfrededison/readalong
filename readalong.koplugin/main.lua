@@ -43,6 +43,18 @@ local ReadAlong = WidgetContainer:extend{
     is_doc_only = true,
 }
 
+-- keys.env (written by install.py) is imported when KOReader loads this file
+-- at startup: being doc-only, the plugin itself only exists once a book is open.
+do
+    local dir = debug.getinfo(1, "S").source:match("^@(.*)/[^/]*$")
+    if dir then
+        local keys_env = dir .. "/keys.env"
+        local imported, err = Settings:importKeys(keys_env)
+        if imported > 0 then logger.info("ReadAlong: imported", imported, "API keys from keys.env") end
+        if err then logger.warn("ReadAlong: cannot delete", keys_env, err) end
+    end
+end
+
 function ReadAlong:init()
     Settings:open()
     local ok, err = pcall(Store.init)
@@ -620,7 +632,8 @@ function ReadAlong:editProvider(touchmenu_instance)
             { description = _("Địa chỉ API (OpenAI-compatible)"), text = Settings:get("base_url"),
               hint = "https://…/v1" },
             { description = _("Model"), text = Settings:get("model"), hint = "tên model" },
-            { description = _("API key (lưu dạng văn bản thường trên máy)"), text = Settings:get("api_key"),
+            { description = _("API key (mọi key đã nhập đều lưu dạng văn bản thường trên máy)"),
+              text = Settings:get("api_key"),
               hint = "sk-…" },
         },
         buttons = { {
@@ -630,6 +643,7 @@ function ReadAlong:editProvider(touchmenu_instance)
                 Settings:set("base_url", RaUtil.trim(fields[1]))
                 Settings:set("model", RaUtil.trim(fields[2]))
                 Settings:set("api_key", RaUtil.trim(fields[3]))
+                Settings:rememberKey()
                 -- Give JSON mode another chance with the new provider.
                 Settings:set("json_mode", true)
                 UIManager:close(dialog)
